@@ -114,7 +114,8 @@ python3 .agents/skills/north-code-swarm/scripts/nc_swarm.py fanout \
 
 **Worktree rules for parallel edits:**
 - Ensure the repo has at least one commit (`git rev-parse HEAD`) before using `"worktree": "HEAD"`.
-- For **read-only research** tasks, omit `worktree` and use `"mode": "approval-required"` so workers don't create unnecessary branches.
+- For **read-only research** tasks without shell commands, omit `worktree` and use `"mode": "approval-required"`.
+- For **autonomous research or verification** tasks that run shell commands (`uv run`, `pytest`, scripts), use `"mode": "full-access"` so workers do not stall waiting on interactive command approvals (exit code 2).
 - For **concurrent code-editing** tasks, ALWAYS isolate each writer in its own `worktree` + `branch` (or assign strictly disjoint file paths).
 
 ### D. Inspect, Steer, and Integrate
