@@ -1,0 +1,29 @@
+# Secrets & Environment
+.env
+.env.local
+.env.*.local
+
+# Virtual environments
+.venv/
+venv/
+__pycache__/
+*.py[cod]
+*$py.class
+.pytest_cache/
+.ruff_cache/
+
+# Local vector DB & caches
+.chroma_db/
+*.sqlite3
+
+# OS / Editor
+.DS_Store
+.idea/
+
+# Data protection guardrail — NEVER commit clinical / patient data
+*.csv
+*.parquet
+*.feather
+*.h5
+data/raw/
+data/private/
