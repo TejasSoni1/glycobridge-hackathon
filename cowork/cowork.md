@@ -6,7 +6,7 @@ tags:
   - clinical-ai
   - cowork
 updated: 2026-12-10
-status: onboarding-complete
+status: track1-diabetes-active
 ---
 
 # Canada-India AI Hackathon — Cowork Hub
@@ -198,10 +198,16 @@ c-i-ai/
 ├── docs/                               # Official hackathon PDFs
 ├── models/                             # Exported zero-PHI Stage 1 artifacts go here
 └── scripts/
-    └── verify_cohere.py                # 4-model Cohere Platform API smoke test
+    ├── verify_cohere.py                # 4-model Cohere Platform API smoke test
+    ├── hdn_schema_inspector.py         # Zero-PHI schema/quantile inspector for HDN ~/gcs/
+    └── hdn_diabetes_analysis.py        # ★ Turnkey HDN EDA, outlier filter, PCA, 4-method ranking & M0–M3 ablation
+└── tests/
+    └── test_hdn_diabetes_analysis.py   # End-to-end synthetic GIM-schema verification test
 ```
 
 ### Change Log
+- **2026-12-10 (Stage 1 HDN Analysis Suite Shipped):** Built & verified [`scripts/hdn_diabetes_analysis.py`](../scripts/hdn_diabetes_analysis.py) (+ [`tests/test_hdn_diabetes_analysis.py`](../tests/test_hdn_diabetes_analysis.py), passing end-to-end) via `deepseek` North Code worker. Discovered 4 major GIM schema breakthroughs from zero-PHI audit: ① **`lab_glpoc`** (point-of-care glucose in real `mmol/L`) is present in 55.5% train & 58.1% valid but missing from `cohort.py`/`baseline.csv`; ② `baseline.csv` is `[0,1]` pre-imputed (`miss=0%`), whereas `raw-data` has real Canadian SI units + true missingness; ③ caught severe train→valid drift traps (`diabetic_spocglucresult` 797→0, `lab_hba1` 305→2, `lab_igab` 165→134) + 161/232 sparse med columns (`<20` stays); ④ raw `0–8h` `medication_admin.csv` & `clinical_orders.csv` unlock insulin timing + NPO/fasting signals. Upload `scripts/hdn_diabetes_analysis.py` into HDN `~/` and run `python ~/hdn_diabetes_analysis.py` to output cleaned SI matrices, outlier/drift audits, PCA scree/loadings, 4-method feature tiers, and M0→M3 `StratifiedGroupKFold` ablations into `~/outputs/eda/`.
+- **2026-12-10 (Track 1 Selected — Dataset Analysis Kickoff):** Team selected **Challenge 1: Diabetes Treatment in Hospital (`GIM`)** and split into 3 Stage 1 workstreams (Baseline ~65% AUC, Dataset/PCA/Feature Analysis — Tejas, Time-Series Improvements) + 1 Stage 2 UI lead. Added zero-PHI [`scripts/hdn_schema_inspector.py`](../scripts/hdn_schema_inspector.py) to inspect `~/gcs/raw-data/train/` and `~/gcs/pre-processed/` schemas, SI units (`p01`/`p50`/`p99`), and dictionary names without ever printing patient rows or IDs.
 - **2026-12-10 (Executive Synthesis):** Merged all 4 research dossiers into [`cowork/research/00_executive_opportunities.md`](research/00_executive_opportunities.md) (49 unique URLs programmatically cross-verified against raw dossiers, 0 missing). Ranks Top 5 Track 1 plays, Top 5 Track 2 plays, and 5 Universal Stage 1/2 AI upgrades mapped to Rubric Criteria 1–4.
 - **2026-12-10 (Research, Track 1):** PubMed 2023–2026 scan for inpatient hypoglycemia prediction → [`cowork/research/01_pubmed_diabetes.md`](research/01_pubmed_diabetes.md). 5 targeted queries via official `pubmed_api.py`, 33 verified abstracts (zero fabrication, every PMID/URL from `fetch_article_abstracts` output). **Top 7 low-hanging fruits** all computable from GIM admission labs/vitals/meds: ① early glycemic-variability block (`gluc_min_8h`, BG CV > 31 %, BG gap > 10 mmol/L — lowest 24 h glucose is the dominant predictor, JDST 2024 + BMC Endocr Disord 2025, n = 16 593), ② **Stress Hyperglycemia Ratio** `gluc_adm/(1.59·HbA1c−2.59)` — Mrs. Gupta SHR ≈ 0.53 (relative hypoglycemia), ③ renal insulin-clearance interactions (`insulin_units/eGFR`, BUN, K+, eGFR bands), ④ albumin/fasting/poor-intake nutrition features, ⑤ SGLT2i sick-day hold + euDKA anion-gap guard + metformin eGFR < 30 gate, ⑥ lab-based 72 h outcome labels (never ICD codes), ⑦ LR ≈ XGBoost + SHAP simple-model-first methodology.
 - **2026-12-10 (Onboarding):** Read all 6 hackathon PDFs; registered repo as North Code project (`82ffd99e-ce8f-4714-9c5b-3145c946167c`); verified all 4 North Code `modelvault` models; set up Python 3.12 `.venv` (`uv`, 132 packages); verified Cohere Platform API (`command-a-plus-05-2026`, `north-internal-experimental`, `embed-v5.0-pro`, `rerank-v5.0-pro`); created `north-code-swarm` skill + `AGENTS.md` + `cowork/` Obsidian docs.
