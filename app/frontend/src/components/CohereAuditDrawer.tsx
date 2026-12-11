@@ -469,7 +469,7 @@ function VoiceTab({ onSubmitQuestion }: { onSubmitQuestion: (q: string) => void 
     setSampleLoading(true);
     setMicError(null);
     try {
-      const { data } = await api.transcribeSample(lang);
+      const { data } = await api.transcribeSample('en');
       setTranscript(data);
     } catch {
       setMicError('Transcription unavailable — use the sample note instead.');
@@ -541,11 +541,12 @@ function VoiceTab({ onSubmitQuestion }: { onSubmitQuestion: (q: string) => void 
             </button>
           ))}
         </div>
+        <p className="mt-1.5 text-[11.5px] text-[#57534E]">Language applies to the live mic — the sample clip is English.</p>
       </div>
 
       <button type="button" onClick={() => void handleSample()} disabled={sampleLoading} className={`${tealBtn} w-full`}>
         {sampleLoading && <LocalSpinner className="text-white" />}
-        Transcribe Sample Bedside Rounding Note
+        Transcribe Sample Bedside Rounding Note (English)
       </button>
 
       <button

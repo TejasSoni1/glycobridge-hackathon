@@ -21,7 +21,15 @@ export const VOICE_PRESETS: { label: string; preset_id: string; command: string 
 
 const HOLD_VERB = /\b(hold|stop|pause|discontinue|dc)\b/i;
 const RESUME_VERB = /\b(resume|restart|continue)\b/i;
-const GLARGINE_DOSE = /glargine[^.?!]*?(\d+(?:\.\d+)?)\s*(?:u\b|units?\b)/i;
+// Kept in step with the backend offline router (main.py _regex_fallback_plan).
+const NUMBER_WORDS: Record<string, number> = {
+  four: 4, five: 5, six: 6, seven: 7, eight: 8, nine: 9, ten: 10, eleven: 11, twelve: 12,
+  thirteen: 13, fourteen: 14, fifteen: 15, sixteen: 16, seventeen: 17, eighteen: 18, nineteen: 19, twenty: 20,
+};
+const DOSE = `(\\d+(?:\\.\\d+)?|${Object.keys(NUMBER_WORDS).sort((a, b) => b.length - a.length).join('|')})`;
+const BASAL = '(?:glargine|lantus|basal insulin)';
+const GLARGINE_DOSE = new RegExp(`${BASAL}[^.?!]*?\\b${DOSE}\\s*(?:u\\b|units?\\b)`, 'i');
+const GLARGINE_TO = new RegExp(`\\b(?:reduce|cut|lower|decrease|set)\\b[^.?!]{0,30}?${BASAL} to\\s*${DOSE}\\b`, 'i');
 
 /** Parse a physician transcript into workstation actions (local intent route). */
 export function parseVoiceCommandLocal(transcript: string): VoiceAction[] {
@@ -48,9 +56,10 @@ export function parseVoiceCommandLocal(transcript: string): VoiceAction[] {
       // "Stop/hold q4h POCT" turns monitoring off; start/resume/plain order = on.
       actions.push({ type: 'toggle_lever', lever: 'q4h_poct_monitoring', value: !HOLD_VERB.test(clause) });
     }
-    const dose = GLARGINE_DOSE.exec(clause);
-    if (dose && /(cut|reduce|lower|decrease|set|glargine)/i.test(clause)) {
-      const units = Math.max(0, Math.round(parseFloat(dose[1])));
+    const dose = GLARGINE_DOSE.exec(clause) ?? GLARGINE_TO.exec(clause);
+    if (dose && /(cut|reduce|lower|decrease|set|glargine|lantus|basal)/i.test(clause)) {
+      const raw = dose[1].toLowerCase();
+      const units = Math.max(0, Math.round(NUMBER_WORDS[raw] ?? parseFloat(raw)));
       actions.push({ type: 'set_glargine', units });
     }
   }

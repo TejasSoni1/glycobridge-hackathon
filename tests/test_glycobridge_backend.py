@@ -536,6 +536,32 @@ class TestFastAPIEndpoints:
             )
         assert "glargine_units=8" in covered
 
+    def test_counterfactual_applies_levers_from_frontend_payload(self, client):
+        # Mirrors lib/api.ts counterfactual(): the flattened Analysis as
+        # base_features plus the frontend Interventions shape. Drifted lever
+        # keys would parse into "no levers" with a 200, so assert they land.
+        analysis = client.post("/api/analyze-note", json={"case_id": "gupta"}).json()
+        response = client.post(
+            "/api/counterfactual",
+            json={
+                "base_features": analysis,
+                "interventions": {
+                    "hold_metformin": True,
+                    "hold_empagliflozin": True,
+                    "hold_sulfonylurea": False,
+                    "q4h_poct_monitoring": True,
+                    "glargine_units": 8,
+                },
+            },
+        )
+        assert response.status_code == 200, response.text
+        payload = response.json()
+        assert payload["interventions_applied"] != []
+        assert {"hold_metformin", "hold_empagliflozin", "q4h_poct_monitoring"} <= set(
+            payload["interventions_applied"]
+        )
+        assert payload["simulated_probability_72h"] < payload["base_probability_72h"]
+
     @requires_cohere
     def test_parse_sample_slip(self, client):
         response = client.post("/api/parse-sample-slip")
@@ -584,6 +610,30 @@ class TestFastAPIEndpoints:
         assert payload["language"] == "hi"
         assert payload["plain_summary"].strip()
         assert payload["translated_text"].strip()
+
+    def test_translate_discharge_card_is_fully_localized(self, client):
+        payload = client.post(
+            "/api/translate-discharge",
+            json={"case_id": "mr-patel", "language": "hi"},
+        ).json()
+
+        def devanagari(text: str) -> bool:
+            return any("\u0900" <= ch <= "\u097f" for ch in text)
+
+        rendered = [
+            payload["title"], payload["patient_line"], payload["paused_meds_heading"],
+            payload["warning_heading"], payload["emergency_line"], payload["rescue_heading"],
+            payload["rescue_note"], payload["recheck_line"], payload["footer_note"],
+            payload["when_to_seek_help"],
+            *payload["warning_items"],
+            *(r["item"] for r in payload["rescue_items"]),
+            *(m["med"] for m in payload["paused_meds"]),
+            *(m["instruction"] for m in payload["paused_meds"]),
+        ]
+        assert payload["paused_meds"], "Mr. Patel has paused medications"
+        untranslated = [s for s in rendered if not devanagari(s)]
+        assert not untranslated, untranslated
+        assert "mr-patel" not in payload["patient_line"]
 
     @requires_cohere
     def test_ask_clinical_with_citations(self, client):
@@ -782,3 +832,10 @@ class TestCohereChatCitations:
             assert citation.source in doc_sources
 
         assert any(citation.text.strip() for citation in result.citations)
+
+
+def test_sniff_audio_type_recognises_browser_webm():
+    from app.backend.cohere_service import CohereService
+
+    assert CohereService._sniff_audio_type(b"\x1a\x45\xdf\xa3" + b"\x00" * 16) == ("audio/webm", "webm")
+    assert CohereService._sniff_audio_type(b"RIFF\x00\x00\x00\x00WAVE") == ("audio/wav", "wav")

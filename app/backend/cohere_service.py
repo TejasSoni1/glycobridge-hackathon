@@ -38,6 +38,8 @@ import json
 import logging
 import os
 import re
+import shutil
+import subprocess
 import time
 from datetime import datetime, timezone
 from pathlib import Path
@@ -780,7 +782,13 @@ class CohereService:
 
         model, purpose = COHERE_CHAT_MODEL, "voice-intent-route"
         started = time.perf_counter()
-        params = {"transcript": transcript, "case_id": case_id}
+        # Prompt/schema fingerprint in the key: a router change must never
+        # keep serving plans cached under the old prompt.
+        router_version = hashlib.sha256(
+            (self.VOICE_INTENT_SYSTEM
+             + json.dumps(schemas.VoiceIntentPlan.model_json_schema(), sort_keys=True)).encode("utf-8")
+        ).hexdigest()[:12]
+        params = {"transcript": transcript, "case_id": case_id, "router_version": router_version}
         key = self.cache.make_key(model, purpose, params)
 
         if not force_refresh:
@@ -851,10 +859,18 @@ class CohereService:
 
         try:
             b64 = base64.b64encode(image_bytes).decode()
+            if image_bytes.startswith(b"\xff\xd8\xff"):
+                mime = "image/jpeg"
+            elif image_bytes[:4] == b"RIFF" and image_bytes[8:12] == b"WEBP":
+                mime = "image/webp"
+            elif image_bytes.startswith(b"GIF8"):
+                mime = "image/gif"
+            else:
+                mime = "image/png"
             res = self._retry(
                 lambda: self.client.parse(
                     model=model,
-                    document={"type": "image_url", "image_url": "data:image/png;base64," + b64},
+                    document={"type": "image_url", "image_url": f"data:{mime};base64," + b64},
                     output_format="markdown",
                 )
             )
@@ -892,11 +908,32 @@ class CohereService:
             return "audio/flac", "flac"
         if head.startswith(b"OggS"):
             return "audio/ogg", "ogg"
+        if head.startswith(b"\x1a\x45\xdf\xa3"):  # EBML: browser MediaRecorder WebM/Opus
+            return "audio/webm", "webm"
         if head.startswith(b"ID3") or (len(head) >= 2 and head[0] == 0xFF and (head[1] & 0xE0) == 0xE0):
             return "audio/mpeg", "mp3"
         if head.startswith(b"MP4") or head[4:8] == b"ftyp":
             return "audio/mp4", "m4a"
         return "audio/wav", "wav"
+
+    @staticmethod
+    def _webm_to_wav(audio_bytes: bytes) -> bytes | None:
+        """Transcode WebM (which the transcribe API rejects) to 16 kHz mono WAV.
+
+        Needs ffmpeg on PATH; returns None when it is missing or fails. The
+        frontend already converts recordings to WAV before upload.
+        """
+        ffmpeg = shutil.which("ffmpeg")
+        if ffmpeg is None:
+            return None
+        try:
+            out = subprocess.run(
+                [ffmpeg, "-loglevel", "error", "-i", "pipe:0", "-ar", "16000", "-ac", "1", "-f", "wav", "pipe:1"],
+                input=audio_bytes, capture_output=True, timeout=30, check=True,
+            )
+        except (OSError, subprocess.SubprocessError):
+            return None
+        return out.stdout or None
 
     @classmethod
     def _audio_file_arg(cls, source: str | os.PathLike[str] | bytes, audio_bytes: bytes) -> Any:
@@ -942,7 +979,11 @@ class CohereService:
                 return TranscribeResult(str(cached), self._telemetry(model, purpose, started, cache_hit=True))
 
         try:
-            file_arg = self._audio_file_arg(path_or_bytes, audio_bytes)
+            upload = audio_bytes
+            if self._sniff_audio_type(audio_bytes)[1] == "webm":
+                upload = self._webm_to_wav(audio_bytes) or audio_bytes
+                path_or_bytes = upload
+            file_arg = self._audio_file_arg(path_or_bytes, upload)
             res = self._retry(
                 lambda: self.client.audio.transcriptions.create(
                     model=model,

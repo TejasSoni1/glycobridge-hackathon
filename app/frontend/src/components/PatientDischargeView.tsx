@@ -131,7 +131,8 @@ export default function PatientDischargeView({
         </div>
         <div className="flex items-center gap-3">
           <span className={`${MONO} text-[10px] uppercase tracking-[0.08em] text-[#57534E]`}>
-            north-small-translate-1.0 · {apiMode === 'live' ? 'live' : 'demo snapshot'}
+            north-small-translate-1.0 ·{' '}
+            {apiMode !== 'live' ? 'demo snapshot' : discharge.language === 'en' ? 'live' : discharge.translation_mode ?? 'live'}
           </span>
           <button
             type="button"
@@ -149,6 +150,9 @@ export default function PatientDischargeView({
         <div key={`${discharge.language}-${translating}`} className="glyco-list-in motion-reduce:block">
           <h2 className="text-[20px] font-semibold leading-[1.3] text-[#141413]">{discharge.title}</h2>
           <p className="mt-1.5 text-[13.5px] text-[#57534E]">{discharge.patient_line}</p>
+          {!translating && discharge.summary_text && (
+            <p className="mt-3 text-[15.5px] leading-[1.65] text-[#141413]">{discharge.summary_text}</p>
+          )}
           <div aria-hidden className="mt-4 h-px w-full bg-[#E5E2DC]" />
 
           {translating ? (
@@ -222,6 +226,9 @@ export default function PatientDischargeView({
                   ))}
                 </ul>
                 <p className="mt-3 text-[15px] text-[#57534E]">{discharge.recheck_line}</p>
+                {discharge.when_to_seek_help && (
+                  <p className="mt-3 text-[15px] font-medium leading-[1.6] text-[#141413]">{discharge.when_to_seek_help}</p>
+                )}
               </div>
 
               <p

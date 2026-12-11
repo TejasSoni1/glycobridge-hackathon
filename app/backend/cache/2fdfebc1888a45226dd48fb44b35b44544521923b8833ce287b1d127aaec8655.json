@@ -1,1 +1,0 @@
-{"key": "2fdfebc1888a45226dd48fb44b35b44544521923b8833ce287b1d127aaec8655", "model": "command-a-plus-05-2026", "purpose": "voice-intent-route", "created_at": "2026-12-11T03:46:01.552259+00:00", "result": {"summary": "Switch to Hindi discharge card.", "actions": [{"type": "switch_view", "payload": {"view": "discharge", "language": "hi"}}]}}

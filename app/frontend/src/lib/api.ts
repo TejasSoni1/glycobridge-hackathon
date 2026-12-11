@@ -19,6 +19,7 @@ import {
 import type {
   Analysis,
   ApiMode,
+  BackendMode,
   CaseSummary,
   ClinicalAnswer,
   Citation,
@@ -110,6 +111,52 @@ export function findCase(cases: CaseSummary[], id: string): CaseSummary | undefi
   return cases.find((c) => normalizeCaseId(c.case_id) === norm);
 }
 
+/** 44.8% — one decimal kept only when needed, matching VerdictCard. */
+function pctFine(v: number): string {
+  const s = (v * 100).toFixed(1);
+  return `${s.endsWith('.0') ? s.slice(0, -2) : s}%`;
+}
+
+/**
+ * Browser recordings arrive as WebM/Opus, which cohere-transcribe rejects
+ * (flac/mp3/ogg/wav only). Decode and re-encode as 16 kHz mono 16-bit WAV;
+ * on any decode failure the original blob is sent and the backend tries.
+ */
+async function toWav(blob: Blob): Promise<Blob> {
+  if (blob.type.includes('wav') || typeof OfflineAudioContext === 'undefined') return blob;
+  try {
+    const decodeCtx = new OfflineAudioContext(1, 1, 16000);
+    const decoded = await decodeCtx.decodeAudioData(await blob.arrayBuffer());
+    const rate = 16000;
+    const ctx = new OfflineAudioContext(1, Math.max(1, Math.ceil(decoded.duration * rate)), rate);
+    const src = ctx.createBufferSource();
+    src.buffer = decoded;
+    src.connect(ctx.destination);
+    src.start();
+    const pcm = (await ctx.startRendering()).getChannelData(0);
+
+    const view = new DataView(new ArrayBuffer(44 + pcm.length * 2));
+    const ascii = (offset: number, s: string) => [...s].forEach((c, i) => view.setUint8(offset + i, c.charCodeAt(0)));
+    ascii(0, 'RIFF');
+    view.setUint32(4, 36 + pcm.length * 2, true);
+    ascii(8, 'WAVE');
+    ascii(12, 'fmt ');
+    view.setUint32(16, 16, true);
+    view.setUint16(20, 1, true);
+    view.setUint16(22, 1, true);
+    view.setUint32(24, rate, true);
+    view.setUint32(28, rate * 2, true);
+    view.setUint16(32, 2, true);
+    view.setUint16(34, 16, true);
+    ascii(36, 'data');
+    view.setUint32(40, pcm.length * 2, true);
+    pcm.forEach((x, i) => view.setInt16(44 + i * 2, Math.max(-1, Math.min(1, x)) * 0x7fff, true));
+    return new Blob([view.buffer], { type: 'audio/wav' });
+  } catch {
+    return blob;
+  }
+}
+
 export interface ApiResult<T> {
   data: T;
   mode: ApiMode;
@@ -157,7 +204,7 @@ export const api = {
     return withFallback(
       () =>
         tryJson('/api/analyze-note', jsonInit({ case_id: caseId, note_text: noteText, force_refresh: forceRefresh })) as Promise<Analysis>,
-      () => fallbackAnalyses[caseId] ?? fallbackAnalyses.gupta,
+      () => fallbackAnalyses[normalizeCaseId(caseId)] ?? fallbackAnalyses.gupta,
     );
   },
 
@@ -175,11 +222,20 @@ export const api = {
         '/api/counterfactual',
         jsonInit({ base_features: analysis, interventions, synthesize_rationale: true }),
         25000,
-      )) as { probability: number; delta_pts: number; rationale?: string; citations?: Citation[] };
-      if (typeof data.rationale === 'string' && Array.isArray(data.citations)) {
-        return { data: { probability: data.probability, delta_pts: data.delta_pts, rationale: data.rationale, citations: data.citations }, mode: 'live' };
+      )) as { probability: number; delta_pts: number; rationale?: string; rationale_citations?: Citation[] };
+      if (typeof data.rationale === 'string' && data.rationale.trim()) {
+        // The on-screen number is the local re-score (cf); keep the evidence
+        // text quoting the same figures the verdict shows.
+        const rationale = data.rationale.replace(
+          /from \d+(?:\.\d+)?% to \d+(?:\.\d+)?% \([+-]?\d+ points\)/,
+          `from ${pctFine(analysis.probability_72h)} to ${pctFine(cf.probability)} (${cf.delta_pts > 0 ? '+' : ''}${cf.delta_pts} points)`,
+        );
+        return {
+          data: { probability: cf.probability, delta_pts: cf.delta_pts, rationale, citations: data.rationale_citations ?? [] },
+          mode: 'live',
+        };
       }
-      return { data: fallback(), mode: 'live' };
+      return { data: fallback(), mode: 'demo' };
     } catch {
       return { data: fallback(), mode: 'demo' };
     }
@@ -188,7 +244,7 @@ export const api = {
   reasoningAudit(caseId: string): Promise<ApiResult<ReasoningAudit>> {
     return withFallback(
       () => tryJson('/api/reasoning-audit', jsonInit({ case_id: caseId })) as Promise<ReasoningAudit>,
-      () => fallbackAudit[caseId] ?? fallbackAudit.gupta,
+      () => fallbackAudit[normalizeCaseId(caseId)] ?? fallbackAudit.gupta,
     );
   },
 
@@ -216,8 +272,8 @@ export const api = {
   transcribeAudio(file: Blob, language: string): Promise<ApiResult<Transcript>> {
     const live = async () => {
       const form = new FormData();
-      const ext = file.type.includes('webm') ? 'webm' : 'wav';
-      form.append('file', file, `round.${ext}`);
+      const upload = await toWav(file);
+      form.append('file', upload, upload.type.includes('wav') ? 'round.wav' : 'round.webm');
       form.append('language', language);
       return (await tryJson('/api/transcribe-audio', { method: 'POST', body: form }, 30000)) as Transcript;
     };
@@ -226,26 +282,21 @@ export const api = {
 
   translateDischarge(caseId: string, language: DischargeLanguage): Promise<ApiResult<DischargeContent>> {
     const fallback = () =>
-      fallbackDischarge[caseId]?.[language] ?? fallbackDischarge[caseId]?.en ?? fallbackDischarge.gupta.en!;
-    const live = async () => {
-      const a = fallbackAnalyses[caseId] ?? fallbackAnalyses.gupta;
-      const data = (await tryJson(
-        '/api/translate-discharge',
-        jsonInit({ case_id: caseId, features: a, assessment_summary: a.assessment_summary, target_language: language }),
-        20000,
-      )) as DischargeContent;
-      return data;
-    };
+      fallbackDischarge[normalizeCaseId(caseId)]?.[language] ?? fallbackDischarge[normalizeCaseId(caseId)]?.en ?? fallbackDischarge.gupta.en!;
+    // The backend builds the card and its plain summary from the case's own
+    // features; sending snapshot features here would narrate the wrong patient.
+    const live = async () =>
+      (await tryJson('/api/translate-discharge', jsonInit({ case_id: caseId, target_language: language }), 20000)) as DischargeContent;
     return withFallback(live, fallback);
   },
 
   askClinical(question: string, caseId: string): Promise<ApiResult<ClinicalAnswer>> {
     const fallback = () => fallbackClinicalAnswer(question, caseId);
     const live = async () => {
-      const a = fallbackAnalyses[caseId] ?? fallbackAnalyses.gupta;
+      const a = fallbackAnalyses[normalizeCaseId(caseId)] ?? fallbackAnalyses.gupta;
       return (await tryJson(
         '/api/ask-clinical',
-        jsonInit({ question, case_id: caseId, features: a, assessment_summary: a.assessment_summary }),
+        jsonInit({ question, case_id: caseId, features: a }),
         25000,
       )) as ClinicalAnswer;
     };
@@ -269,7 +320,7 @@ export const api = {
         '/api/voice-command',
         jsonInit(body),
         20000,
-      )) as VoiceCommandResult & { actions?: unknown; models_used?: unknown };
+      )) as Omit<VoiceCommandResult, 'mode'> & { actions?: unknown; models_used?: unknown; mode?: BackendMode };
       // Defensive normalize: translate the backend's {type, payload} plan
       // (and any flat legacy shape) into our exact VoiceAction union.
       const actions = normalizeVoiceActions(raw.actions);
@@ -285,6 +336,7 @@ export const api = {
         actions: routedLocally ? fallback().actions : actions,
         models,
         mode: routedLocally ? 'demo' : 'live',
+        source: routedLocally ? undefined : raw.mode,
       };
     };
     return withFallback(live, fallback);
@@ -305,10 +357,37 @@ export const api = {
     const live = async () => {
       const raw = (await tryJson(
         '/api/rerank-drivers',
-        jsonInit({ case_id: caseId, lens, query: query ?? null, drivers }),
+        jsonInit({
+          case_id: caseId,
+          lens: lens === 'ml' ? 'shap' : lens,
+          query: query ?? null,
+          drivers: drivers.map((d) => ({
+            feature: d.feature,
+            value: parseFloat(d.value_si) || 0,
+            unit: d.unit,
+            reference: d.cohort_ref,
+            shap: d.contribution,
+            modifiable: d.modifiable,
+          })),
+        }),
         15000,
-      )) as RerankResult;
-      if (Array.isArray(raw.order) && raw.order.length > 0) return { ...raw, lens, model: raw.model || 'rerank-v5.0-pro' };
+      )) as {
+        ordered_drivers?: { feature: string; rerank_score: number; clinical_rationale: string }[];
+        model?: string;
+        mode?: BackendMode;
+      };
+      if (Array.isArray(raw.ordered_drivers) && raw.ordered_drivers.length > 0) {
+        return {
+          lens,
+          model: raw.model || 'rerank-v5.0-pro',
+          source: raw.mode,
+          order: raw.ordered_drivers.map((od) => ({
+            feature: od.feature,
+            relevance: od.rerank_score,
+            rationale: od.clinical_rationale,
+          })),
+        };
+      }
       return fallback();
     };
     return withFallback(live, fallback);
