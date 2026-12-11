@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import type { SmsAlertRequest, SmsAlertResult, WardBed } from '../types';
-import { api } from '../lib/api';
+import { api, normalizePhoneE164 } from '../lib/api';
 import { bedView, RISK_TIER_STYLE } from './WardFloorPlan';
 import type { BedView } from './WardFloorPlan';
 
@@ -22,8 +22,9 @@ import type { BedView } from './WardFloorPlan';
 // ---------------------------------------------------------------------------
 
 export const DOCTOR_PHONE_KEY = 'suraksha.doctor-phone';
-/** Clean demo-day default — a real-looking Toronto number (not a 555 stub). */
-export const DEFAULT_DOCTOR_PHONE = '+1 (647) 285-0749';
+/** Clean demo-day default — a real-looking Toronto number (not a 555 stub),
+ *  pre-formatted E.164 (no dashes/spaces) so Twilio never has to guess. */
+export const DEFAULT_DOCTOR_PHONE = '+16472850749';
 
 export function loadDoctorPhone(): string {
   try {
@@ -71,12 +72,17 @@ export interface NormalizedSmsResult {
 
 /**
  * Send through api.sendSmsAlert (Twilio / ntfy / Textbelt live, simulated
- * offline) and normalize to a badge-friendly shape. `live` is true only when
- * the backend actually delivered, so the UI never overstates a demo send.
+ * offline) and normalize to a badge-friendly shape. The phone is normalized
+ * to E.164 before the request so a live provider never receives dashes or
+ * spaces. `live` is true only when the backend actually delivered
+ * (status 'sent'); a backend 'failed' result (HTTP 502 carrier error) keeps
+ * live:false and flows through raw so the UI can show the honest FAILED
+ * badge with the carrier's detail string. The catch-path local simulation
+ * stays as the last resort only.
  */
 export async function sendSmsAlertGuarded(view: BedView, phone: string): Promise<NormalizedSmsResult> {
   const request: SmsAlertRequest = {
-    to_phone: phone,
+    to_phone: normalizePhoneE164(phone),
     bed_id: view.code,
     room: view.room,
     ward: view.ward,
@@ -103,7 +109,7 @@ export async function sendSmsAlertGuarded(view: BedView, phone: string): Promise
         status: 'simulated',
         provider: 'simulated',
         message_id: `sim-local-${Date.now().toString(36)}`,
-        to_phone: phone,
+        to_phone: normalizePhoneE164(phone),
         body,
         sent_at: new Date().toISOString(),
         detail: 'SMS route unavailable — simulated locally; nothing was sent.',
@@ -119,6 +125,7 @@ interface SmsHistoryItem {
   provider: SmsProvider;
   to: string;
   status: string;
+  detail: string;
 }
 
 async function fetchSmsHistory(): Promise<SmsHistoryItem[]> {
@@ -130,6 +137,7 @@ async function fetchSmsHistory(): Promise<SmsHistoryItem[]> {
       provider: it.provider ?? 'simulated',
       to: it.to_phone ?? '',
       status: it.status ?? '',
+      detail: it.detail ?? '',
     }));
   } catch {
     return [];
@@ -145,7 +153,17 @@ const PROVIDER_META: Record<SmsProvider, { label: string; live: boolean }> = {
   simulated: { label: 'DEMO SIMULATED', live: false },
 };
 
-export function ProviderBadge({ provider }: { provider: SmsProvider }) {
+export function ProviderBadge({ provider, status }: { provider: SmsProvider; status?: string }) {
+  // A failed delivery is never the provider's "LIVE" label — the honest
+  // vermilion FAILED pill replaces it in the status area and history rows.
+  if (status === 'failed') {
+    return (
+      <span className="whisper inline-flex items-center gap-1.5 rounded-full border border-danger/50 bg-danger-tint px-2 py-0.5 text-danger">
+        <span className="h-1.5 w-1.5 rounded-full bg-danger" aria-hidden />
+        FAILED
+      </span>
+    );
+  }
   const meta = PROVIDER_META[provider] ?? PROVIDER_META.simulated;
   return (
     <span
@@ -274,7 +292,9 @@ export default function SmsAlertModal({ open, onClose, initialBed, criticalBeds,
             <h2 className="mt-0.5 font-display text-[18px] font-semibold leading-tight text-ink">Page On-Call Physician</h2>
           </div>
           <div className="flex items-center gap-2">
-            {lastSent && <ProviderBadge provider={lastSent.result.provider} />}
+            {lastSent && (
+              <ProviderBadge provider={lastSent.result.provider} status={lastSent.result.raw.status} />
+            )}
             <button
               type="button"
               onClick={onClose}
@@ -349,18 +369,40 @@ export default function SmsAlertModal({ open, onClose, initialBed, criticalBeds,
 
           {/* send result line */}
           {lastSent && (
-            <div role="status" className="glyco-pop-in mt-3 flex flex-wrap items-center gap-x-2 gap-y-1 text-[12px] text-ink-60">
-              <svg viewBox="0 0 24 24" className="h-3.5 w-3.5 text-teal" fill="none" stroke="currentColor" strokeWidth={2.4} strokeLinecap="round" strokeLinejoin="round" aria-hidden>
-                <path d="M20 6 9 17l-5-5" />
-              </svg>
-              <span>
-                {lastSent.result.live ? 'Delivered' : 'Simulated'} to{' '}
-                <span className="font-mono tabular-nums">{lastSent.result.raw.to_phone || phone}</span> · {lastSent.view.code}
-              </span>
-              {lastSent.result.raw.sent_at && (
-                <span className="font-mono text-[10px] tabular-nums text-ink-35">
-                  {new Date(lastSent.result.raw.sent_at).toLocaleTimeString('en-CA', { hour: '2-digit', minute: '2-digit' })}
+            <div role="status" className="glyco-pop-in mt-3 space-y-1.5 text-[12px] text-ink-60">
+              <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
+                {lastSent.result.raw.status === 'failed' ? (
+                  <svg viewBox="0 0 24 24" className="h-3.5 w-3.5 text-danger" fill="none" stroke="currentColor" strokeWidth={2.4} strokeLinecap="round" aria-hidden>
+                    <circle cx="12" cy="12" r="9" />
+                    <path d="M12 8v4M12 16h.01" />
+                  </svg>
+                ) : (
+                  <svg viewBox="0 0 24 24" className="h-3.5 w-3.5 text-teal" fill="none" stroke="currentColor" strokeWidth={2.4} strokeLinecap="round" strokeLinejoin="round" aria-hidden>
+                    <path d="M20 6 9 17l-5-5" />
+                  </svg>
+                )}
+                <span>
+                  {lastSent.result.raw.status === 'failed' ? 'Failed' : lastSent.result.live ? 'Delivered' : 'Simulated'} to{' '}
+                  <span className="font-mono tabular-nums">{lastSent.result.raw.to_phone || phone}</span> · {lastSent.view.code}
                 </span>
+                {lastSent.result.raw.sent_at && (
+                  <span className="font-mono text-[10px] tabular-nums text-ink-35">
+                    {new Date(lastSent.result.raw.sent_at).toLocaleTimeString('en-CA', { hour: '2-digit', minute: '2-digit' })}
+                  </span>
+                )}
+              </div>
+              {/* A confirmed live Twilio send shows the badge + the Twilio SID. */}
+              {lastSent.result.raw.status === 'sent' && lastSent.result.raw.provider === 'twilio' && (
+                <div className="flex flex-wrap items-center gap-2">
+                  <ProviderBadge provider="twilio" />
+                  {lastSent.result.raw.detail && (
+                    <span className="font-mono text-[10px] tabular-nums text-ink-60">{lastSent.result.raw.detail}</span>
+                  )}
+                </div>
+              )}
+              {/* A failed send shows the carrier's exact error, never "simulated". */}
+              {lastSent.result.raw.status === 'failed' && lastSent.result.raw.detail && (
+                <p className="text-[11px] leading-snug text-danger">{lastSent.result.raw.detail}</p>
               )}
             </div>
           )}
@@ -397,7 +439,15 @@ export default function SmsAlertModal({ open, onClose, initialBed, criticalBeds,
                   history.map((h, i) => (
                     <div key={i} className="rounded-[8px] border border-hairline bg-canvas px-2.5 py-1.5">
                       <div className="flex items-center justify-between gap-2">
-                        <span className="whisper !text-[8.5px]">{PROVIDER_META[h.provider]?.label ?? h.provider}</span>
+                        {h.status === 'failed' ? (
+                          // Honest vermilion pill — never the provider's LIVE label.
+                          <span className="whisper inline-flex items-center gap-1.5 rounded-full border border-danger/50 bg-danger-tint px-2 py-0.5 !text-[8.5px] text-danger">
+                            <span className="h-1 w-1 rounded-full bg-danger" aria-hidden />
+                            FAILED
+                          </span>
+                        ) : (
+                          <span className="whisper !text-[8.5px]">{PROVIDER_META[h.provider]?.label ?? h.provider}</span>
+                        )}
                         <span className="font-mono text-[9.5px] tabular-nums text-ink-35">
                           {h.to}
                           {h.to && h.when ? ' · ' : ''}
@@ -407,6 +457,9 @@ export default function SmsAlertModal({ open, onClose, initialBed, criticalBeds,
                         </span>
                       </div>
                       {h.message && <p className="mt-0.5 line-clamp-2 text-[11px] leading-snug text-ink-60">{h.message}</p>}
+                      {h.status === 'failed' && h.detail && (
+                        <p className="mt-0.5 line-clamp-2 text-[10.5px] leading-snug text-danger">{h.detail}</p>
+                      )}
                     </div>
                   ))
                 )}

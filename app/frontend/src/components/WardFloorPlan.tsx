@@ -6,6 +6,7 @@ import type {
   WardFloorResponse,
   WardId,
 } from '../types';
+import { computeRiskScore100 } from '../lib/counterfactual';
 
 // ---------------------------------------------------------------------------
 // WardFloorPlan — the Suraksha Ward Command Center centerpiece. An
@@ -25,10 +26,15 @@ import type {
 // migrating this map onto it is tracked as a follow-up.
 //
 // Calibrated clinical scale (2026-12-11 rescale): ward base rate 2.5%;
-// tiers Critical ≥15% · Severe 8–14% · Moderate 4–7% · Low <4%; action/SMS
-// threshold ≥8%. Presentation copy must never quote the retired ≥40/20/10%
+// the 0–100 Suraksha Risk Index is the primary acuity score on every bed
+// tile and the Priority Focus strip (8% action threshold = score 50), with
+// the calibrated probability as its statistical backing in the tooltip
+// (`Score 76/100 (15.3% 72h prob)`). Probability gates behind the score
+// tiers: Critical ≥15% · Severe 8–14% · Moderate 4–7% · Low <4%; legend
+// chips print the score thresholds with the calibrated gates subnoted
+// beneath. Presentation copy must never quote the retired ≥40/20/10%
 // scale. The legend chips, tooltip and aria-labels below carry the
-// calibrated thresholds.
+// 0–100 thresholds.
 //
 // Interactions: rAF-animated ward zoom (550ms ease-out-cubic, instant under
 // prefers-reduced-motion — the container aspect-ratio glides with the camera,
@@ -56,14 +62,20 @@ export const RISK_TIER_STYLE: Record<
 
 export const RISK_TIER_ORDER: RiskTier[] = ['critical', 'severe', 'moderate', 'low'];
 
-/** Calibrated tier ranges (2026-12-11 rescale, ward base rate 2.5%) — shown in
- *  the legend chips, tooltips and aria-labels; SMS/action threshold is ≥8%. */
+/** 0–100 Suraksha Risk Index tier ranges shown in the legend chips and
+ *  aria-labels. The 8% action threshold anchors the index at exactly 50, so
+ *  the clinical tiers mirror the calibrated probability gates below. */
 export const TIER_THRESHOLD: Record<RiskTier, string> = {
-  critical: '≥15%',
-  severe: '8–14%',
-  moderate: '4–7%',
-  low: '<4%',
+  critical: '≥75',
+  severe: '50–74',
+  moderate: '25–49',
+  low: '<25',
 };
+
+/** Calibrated 72h hypoglycemia probability gates behind each 0–100 score
+ *  tier — the transparency subnote under the legend (2026-12-11 rescale,
+ *  ward base rate 2.5%). */
+export const TIER_CALIBRATED_GATES = '≥15% / 8–14% / 4–7% / <4%';
 
 /** Risk-stratified cadence fallbacks (Judge Feedback #1) — used only when a
  *  bed carries no explicit monitoring_cadence payload. Mirrors the canonical
@@ -90,6 +102,7 @@ export interface BedView {
   caseId?: string;
   p01: number; // 0..1 probability
   pct: number; // 0..100, one decimal
+  score: number; // 0..100 Suraksha Risk Index (computeRiskScore100(p01))
   tier: RiskTier;
   peak: string; // "8–24h"
   poc: string; // "q1–2h POC glucose"
@@ -209,6 +222,7 @@ export function bedView(bed: WardBed): BedView {
     caseId: pickStr(bed, ['case_id', 'caseId']),
     p01,
     pct: Math.round(p01 * 1000) / 10,
+    score: computeRiskScore100(p01),
     tier,
     peak: pickStr(bed, ['peak_window', 'peak_risk_window', 'peak']) ?? '8–24h',
     poc,
@@ -592,6 +606,14 @@ export default function WardFloorPlan({
         >
           {apiMode === 'live' ? 'Live API' : 'Demo snapshot'}
         </span>
+        {/* Calibrated gates subnote — the probability band behind each 0–100
+            score tier, one quiet mono line under the legend (L2 transparency). */}
+        <div
+          className="w-full font-mono text-[10px] tabular-nums text-ink-35"
+          title="Each 0–100 score tier maps onto a calibrated 72h hypoglycemia probability gate (8% action threshold = score 50)."
+        >
+          calibrated gates {TIER_CALIBRATED_GATES}
+        </div>
       </div>
 
       {/* --------------------------- Blueprint ------------------------------ */}
@@ -631,7 +653,7 @@ export default function WardFloorPlan({
                 className="wfp-bed"
                 role="button"
                 tabIndex={0}
-                aria-label={`Bed ${view.code}, ${view.room}, ${view.name}, ${view.pct}% 72-hour risk, ${RISK_TIER_STYLE[view.tier].label}`}
+                aria-label={`Bed ${view.code}, ${view.room}, ${view.name}, risk score ${view.score} of 100, ${RISK_TIER_STYLE[view.tier].label}`}
                 style={{ opacity: bedOpacity(view) }}
                 onClick={() => onSelectBed(bed)}
                 onKeyDown={(e) => {
@@ -646,7 +668,7 @@ export default function WardFloorPlan({
                 onBlur={() => setHoverId(null)}
               >
                 {/* Native tooltip fallback: room label + patient name (zero PHI). */}
-                <title>{`${view.room} · Bed ${view.code} · ${view.name}`}</title>
+                <title>{`${view.room} · Bed ${view.code} · ${view.name} · Score ${view.score}/100`}</title>
                 {geom.polygon ? (
                   <polygon points={pts(geom.polygon)} fill={style.fill} stroke={style.stroke} strokeWidth={1.5} strokeLinejoin="round" />
                 ) : (
@@ -675,10 +697,10 @@ export default function WardFloorPlan({
                   x={geom.pct.x}
                   y={geom.pct.y}
                   textAnchor={geom.pct.anchor ?? 'middle'}
-                  style={{ fontFamily: SANS_FONT, fontSize: 11, fontWeight: 700, fontVariantNumeric: 'tabular-nums' }}
+                  style={{ fontFamily: SANS_FONT, fontSize: 13, fontWeight: 800, fontVariantNumeric: 'tabular-nums' }}
                   fill={style.stroke}
                 >
-                  {`${Math.round(view.pct)}%`}
+                  {view.score}
                 </text>
                 {critical && (
                   <>
@@ -698,15 +720,18 @@ export default function WardFloorPlan({
             className="pointer-events-none absolute z-20 -translate-x-1/2 rounded-[8px] border border-hairline bg-white px-2.5 py-1.5 shadow-overlay"
             style={{ left: tooltipPos.left, top: tooltipPos.top, transform: 'translate(-50%, calc(-100% - 6px))' }}
           >
+            {/* Floating clinical tooltip — name · Score 76/100 (15.3% 72h
+                prob) · q1–2h POC: the bold index first, the calibrated
+                probability as its transparent statistical backing, the
+                risk-stratified cadence last. */}
             <span className="text-[11.5px] font-semibold text-ink">{hoverView.name}</span>
             <span className="mx-1.5 text-ink-35">·</span>
-            <span className="font-mono text-[10.5px] uppercase tracking-wide text-ink-60">{hoverView.room}</span>
-            <span className="mx-1.5 text-ink-35">·</span>
             <span className="font-mono text-[11px] tabular-nums" style={{ color: RISK_TIER_STYLE[hoverView.tier].stroke }}>
-              {hoverView.pct}%
+              Score {hoverView.score}/100
             </span>
-            <span className="text-[10.5px] font-semibold" style={{ color: RISK_TIER_STYLE[hoverView.tier].stroke }}>
-              {RISK_TIER_STYLE[hoverView.tier].label} {TIER_THRESHOLD[hoverView.tier]}
+            <span className="mx-1.5 text-ink-35">·</span>
+            <span className="font-mono text-[10.5px] tabular-nums text-ink-60">
+              ({hoverView.pct.toFixed(1)}% 72h prob)
             </span>
             <span className="mx-1.5 text-ink-35">·</span>
             <span className="font-mono text-[10.5px] uppercase tracking-wide text-ink-60">{hoverView.pocShort} POC</span>
@@ -725,7 +750,7 @@ export default function WardFloorPlan({
                 key={view.id}
                 role="button"
                 tabIndex={0}
-                aria-label={`Open bed ${view.code}, ${view.room}, ${view.name}, ${view.pct}% 72-hour risk`}
+                aria-label={`Open bed ${view.code}, ${view.room}, ${view.name}, risk score ${view.score} of 100`}
                 onClick={() => onSelectBed(bed)}
                 onKeyDown={(e) => {
                   if (e.key === 'Enter' || e.key === ' ') {
@@ -747,13 +772,13 @@ export default function WardFloorPlan({
                   <span className="mt-1.5 block h-1 w-full overflow-hidden rounded-full bg-canvas">
                     <span
                       className="block h-full rounded-full transition-all duration-300 ease-out"
-                      style={{ width: `${Math.min(100, Math.max(4, view.pct))}%`, background: style.dot }}
+                      style={{ width: `${Math.min(100, Math.max(4, view.score))}%`, background: style.dot }}
                     />
                   </span>
                 </span>
                 <span className="font-display text-[20px] font-semibold tabular-nums" style={{ color: style.stroke }}>
-                  {Math.round(view.pct)}
-                  <span className="text-[11px]">%</span>
+                  {view.score}
+                  <span className="text-[11px]">/100</span>
                 </span>
                 <button
                   type="button"
@@ -793,7 +818,7 @@ function FilterChip({
 }: {
   active: boolean;
   label: string;
-  /** Calibrated tier range shown in the legend (e.g. '≥15%' / '8–14%'). */
+  /** 0–100 score tier range shown in the legend (e.g. '≥75' / '50–74'). */
   threshold?: string;
   count?: number;
   dot?: string;
@@ -803,7 +828,7 @@ function FilterChip({
     <button
       type="button"
       aria-pressed={active}
-      aria-label={threshold ? `${label} risk tier, ${threshold} 72-hour risk${typeof count === 'number' ? `, ${count} beds` : ''}` : label}
+      aria-label={threshold ? `${label} risk tier, score ${threshold} on the 0-100 index${typeof count === 'number' ? `, ${count} beds` : ''}` : label}
       onClick={onClick}
       className={`inline-flex items-center gap-1.5 rounded-full border px-2.5 py-1 text-[11px] font-semibold transition-colors duration-150 ease-out motion-reduce:transition-none ${
         active ? 'border-ink bg-ink text-white' : 'border-hairline bg-surface text-ink-60 hover:border-ink-35 hover:text-ink'

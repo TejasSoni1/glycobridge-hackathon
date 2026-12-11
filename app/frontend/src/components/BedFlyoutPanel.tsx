@@ -3,6 +3,7 @@ import type { CSSProperties } from 'react';
 import type { SmsAlertResult, WardBed } from '../types';
 import { bedView, RISK_TIER_STYLE } from './WardFloorPlan';
 import type { BedView } from './WardFloorPlan';
+import { computeRiskScore100 } from '../lib/counterfactual';
 import {
   DEFAULT_DOCTOR_PHONE,
   loadDoctorPhone,
@@ -33,6 +34,9 @@ export interface BedFlyoutPanelProps {
 }
 
 const GAUGE_LEN = Math.PI * 44; // r=44 semicircle ≈ 138.23
+/** GIM ward 72h hypoglycemia base rate (2.5%) — the Stage 1 calibration
+ *  anchor; the hero multiple reads "6.1× GIM median" for Mrs. Gupta (15.3%). */
+const GIM_MEDIAN_72H = 0.025;
 
 export default function BedFlyoutPanel({ bed, onClose, onOpenWorkspace, onSmsSent }: BedFlyoutPanelProps) {
   // Wave 2 mounts this drawer only while a bed is selected, so the slide-in
@@ -87,6 +91,9 @@ export default function BedFlyoutPanel({ bed, onClose, onOpenWorkspace, onSmsSen
   if (!view || !bed) return null;
   const style = RISK_TIER_STYLE[view.tier];
   const elevated = view.smsRecommended;
+  // 0–100 Suraksha Risk Index — the panel's serif hero (Mrs. Gupta's calibrated
+  // 15.3% maps to 76), derived from the same p01 the gauge arc draws.
+  const riskIndex = computeRiskScore100(view.p01);
 
   const sendSms = async () => {
     if (smsBusy) return;
@@ -186,15 +193,18 @@ export default function BedFlyoutPanel({ bed, onClose, onOpenWorkspace, onSmsSen
               />
             </svg>
             <div>
-              <div className="flex items-baseline gap-1">
+              <div className="flex items-baseline gap-1.5">
                 <span className="font-display text-[28px] font-semibold leading-none tabular-nums" style={{ color: style.stroke }}>
-                  {view.pct}
+                  {riskIndex}
                 </span>
                 <span className="text-[13px] font-semibold" style={{ color: style.stroke }}>
-                  %
+                  / 100
                 </span>
               </div>
-              <div className="whisper mt-1">72h hypoglycemia risk</div>
+              <div className="whisper mt-1">Suraksha Risk Index</div>
+              <div className="mt-1 font-mono text-[10px] tabular-nums text-ink-60">
+                {(view.p01 * 100).toFixed(1)}% calibrated 72h prob · {(view.p01 / GIM_MEDIAN_72H).toFixed(1)}× GIM median
+              </div>
               <div className="mt-1 inline-flex items-center gap-1 rounded-full border border-hairline bg-surface px-2 py-0.5 font-mono text-[9.5px] uppercase tracking-wide text-ink-60">
                 <svg viewBox="0 0 24 24" className="h-2.5 w-2.5" fill="none" stroke="currentColor" strokeWidth={2} strokeLinecap="round" aria-hidden>
                   <circle cx="12" cy="12" r="9" />
@@ -323,14 +333,22 @@ export default function BedFlyoutPanel({ bed, onClose, onOpenWorkspace, onSmsSen
             {smsSent && (
               <div className="glyco-pop-in mt-2.5 space-y-1.5">
                 <div className="flex items-center gap-2">
-                  <ProviderBadge provider={smsSent.result.provider} />
+                  <ProviderBadge provider={smsSent.result.provider} status={smsSent.result.raw.status} />
                   <span role="status" className="font-mono text-[9.5px] tabular-nums text-ink-60">
-                    {smsSent.result.live ? 'Delivered' : 'Simulated'} ·{' '}
+                    {smsSent.result.raw.status === 'failed'
+                      ? 'Failed'
+                      : smsSent.result.live
+                        ? 'Delivered'
+                        : 'Simulated'}{' '}
+                    ·{' '}
                     {smsSent.result.raw.sent_at && !Number.isNaN(Date.parse(smsSent.result.raw.sent_at))
                       ? new Date(smsSent.result.raw.sent_at).toLocaleTimeString('en-CA', { hour: '2-digit', minute: '2-digit' })
                       : smsSent.at.toLocaleTimeString('en-CA', { hour: '2-digit', minute: '2-digit' })}
                   </span>
                 </div>
+                {smsSent.result.raw.status === 'failed' && smsSent.result.raw.detail && (
+                  <p className="text-[10.5px] leading-snug text-danger">{smsSent.result.raw.detail}</p>
+                )}
                 <SmsPreviewBubble text={smsSent.result.message} />
               </div>
             )}
