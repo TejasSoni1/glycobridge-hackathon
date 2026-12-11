@@ -256,7 +256,7 @@ export const api = {
       const a = fallbackAnalyses[normalizeCaseId(caseId)] ?? fallbackAnalyses.gupta;
       return (await tryJson(
         '/api/ask-clinical',
-        jsonInit({ question, case_id: caseId, features: a, assessment_summary: a.assessment_summary }),
+        jsonInit({ question, case_id: caseId, features: a }),
         25000,
       )) as ClinicalAnswer;
     };

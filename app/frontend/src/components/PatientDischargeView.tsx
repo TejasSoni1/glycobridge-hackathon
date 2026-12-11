@@ -150,6 +150,9 @@ export default function PatientDischargeView({
         <div key={`${discharge.language}-${translating}`} className="glyco-list-in motion-reduce:block">
           <h2 className="text-[20px] font-semibold leading-[1.3] text-[#141413]">{discharge.title}</h2>
           <p className="mt-1.5 text-[13.5px] text-[#57534E]">{discharge.patient_line}</p>
+          {!translating && discharge.summary_text && (
+            <p className="mt-3 text-[15.5px] leading-[1.65] text-[#141413]">{discharge.summary_text}</p>
+          )}
           <div aria-hidden className="mt-4 h-px w-full bg-[#E5E2DC]" />
 
           {translating ? (
