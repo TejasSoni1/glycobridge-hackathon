@@ -536,6 +536,32 @@ class TestFastAPIEndpoints:
             )
         assert "glargine_units=8" in covered
 
+    def test_counterfactual_applies_levers_from_frontend_payload(self, client):
+        # Mirrors lib/api.ts counterfactual(): the flattened Analysis as
+        # base_features plus the frontend Interventions shape. Drifted lever
+        # keys would parse into "no levers" with a 200, so assert they land.
+        analysis = client.post("/api/analyze-note", json={"case_id": "gupta"}).json()
+        response = client.post(
+            "/api/counterfactual",
+            json={
+                "base_features": analysis,
+                "interventions": {
+                    "hold_metformin": True,
+                    "hold_empagliflozin": True,
+                    "hold_sulfonylurea": False,
+                    "q4h_poct_monitoring": True,
+                    "glargine_units": 8,
+                },
+            },
+        )
+        assert response.status_code == 200, response.text
+        payload = response.json()
+        assert payload["interventions_applied"] != []
+        assert {"hold_metformin", "hold_empagliflozin", "q4h_poct_monitoring"} <= set(
+            payload["interventions_applied"]
+        )
+        assert payload["simulated_probability_72h"] < payload["base_probability_72h"]
+
     @requires_cohere
     def test_parse_sample_slip(self, client):
         response = client.post("/api/parse-sample-slip")

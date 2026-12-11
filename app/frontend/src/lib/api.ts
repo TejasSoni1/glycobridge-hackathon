@@ -110,6 +110,12 @@ export function findCase(cases: CaseSummary[], id: string): CaseSummary | undefi
   return cases.find((c) => normalizeCaseId(c.case_id) === norm);
 }
 
+/** 44.8% — one decimal kept only when needed, matching VerdictCard. */
+function pctFine(v: number): string {
+  const s = (v * 100).toFixed(1);
+  return `${s.endsWith('.0') ? s.slice(0, -2) : s}%`;
+}
+
 export interface ApiResult<T> {
   data: T;
   mode: ApiMode;
@@ -175,11 +181,20 @@ export const api = {
         '/api/counterfactual',
         jsonInit({ base_features: analysis, interventions, synthesize_rationale: true }),
         25000,
-      )) as { probability: number; delta_pts: number; rationale?: string; citations?: Citation[] };
-      if (typeof data.rationale === 'string' && Array.isArray(data.citations)) {
-        return { data: { probability: data.probability, delta_pts: data.delta_pts, rationale: data.rationale, citations: data.citations }, mode: 'live' };
+      )) as { probability: number; delta_pts: number; rationale?: string; rationale_citations?: Citation[] };
+      if (typeof data.rationale === 'string' && data.rationale.trim()) {
+        // The on-screen number is the local re-score (cf); keep the evidence
+        // text quoting the same figures the verdict shows.
+        const rationale = data.rationale.replace(
+          /from \d+(?:\.\d+)?% to \d+(?:\.\d+)?% \([+-]?\d+ points\)/,
+          `from ${pctFine(analysis.probability_72h)} to ${pctFine(cf.probability)} (${cf.delta_pts > 0 ? '+' : ''}${cf.delta_pts} points)`,
+        );
+        return {
+          data: { probability: cf.probability, delta_pts: cf.delta_pts, rationale, citations: data.rationale_citations ?? [] },
+          mode: 'live',
+        };
       }
-      return { data: fallback(), mode: 'live' };
+      return { data: fallback(), mode: 'demo' };
     } catch {
       return { data: fallback(), mode: 'demo' };
     }
