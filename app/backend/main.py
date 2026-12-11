@@ -834,7 +834,7 @@ _DEMO_MANIFEST_ACTS: list[dict[str, Any]] = [
         "id": "bedside-orders",
         "index": 3,
         "title": "Bedside Orders",
-        "headline": "Four bedside levers take her from 44.8% to 21.6% — each scored on its own",
+        "headline": "Four bedside levers take her from 44.8% to 25.6% — each scored on its own",
         "default_case_id": "mrs-gupta",
         "cohere_models": ["rerank-v5.0-pro", "command-a-plus-05-2026"],
         "endpoints": ["/api/counterfactual"],
