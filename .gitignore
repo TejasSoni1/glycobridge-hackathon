@@ -27,3 +27,6 @@ __pycache__/
 *.h5
 data/raw/
 data/private/
+
+# Firebase CLI deploy cache
+.firebase/
