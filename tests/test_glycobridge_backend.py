@@ -1725,7 +1725,11 @@ class TestWardFloor:
             assert bed["diagnosis"].strip()
             assert 0.0 <= bed["probability_72h"] <= 1.0
             assert bed["monitoring_cadence"]["tier"] == bed["risk_tier"]
-            assert len(bed["top_drivers"]) == 3
+            # Hero beds show up to three live Stage 1 driver cards; the
+            # low-risk control (Mrs. Chen) honestly shows only her two real
+            # drivers now that misleading observational negative med weights
+            # (e.g. "On metformin lowers risk") are filtered from the card.
+            assert 2 <= len(bed["top_drivers"]) <= 3, bed
             assert all(3 <= len(driver.split()) <= 5 for driver in bed["top_drivers"]), bed
             assert bed["sms_alert_recommended"] == (bed["risk_tier"] in {"critical", "severe"})
             assert bed["admission_glucose_mmol"] > 0
@@ -2057,3 +2061,125 @@ class TestSmsEscalation:
         assert captured["url"] == "https://textbelt.com/text"
         assert "key=tb_test_key" in captured["data"]
         assert "phone=%2B15557654321" in captured["data"]
+
+
+# ---------------------------------------------------------------------------
+# 25. Driver-ordering regression guards: protective factors never outrank
+#     risk-raising ones (GlucoGuard med filter + positives-first ordering)
+# ---------------------------------------------------------------------------
+
+
+def _assert_positives_first(entries: list[dict], contribution_key: str, context: str) -> None:
+    """No negative (-risk) driver may hold a lower index than a positive one."""
+
+    assert entries, f"{context}: no drivers to check"
+    first_negative = next(
+        (i for i, d in enumerate(entries) if d[contribution_key] <= 0), len(entries)
+    )
+    last_positive = max(
+        (i for i, d in enumerate(entries) if d[contribution_key] > 0), default=-1
+    )
+    assert last_positive < first_negative, (
+        f"{context}: protective driver at index {first_negative} ranks above a "
+        f"+risk driver at index {last_positive}: "
+        f"{[(d.get('feature'), d[contribution_key]) for d in entries]}"
+    )
+
+
+class TestDriverOrderingNeverProtectiveFirst:
+    """A green -risk factor must never crowd out a red +risk factor.
+
+    GlucoGuard's observational negative med weights (med_sglt2, med_dpp4, ...)
+    are cohort artifacts: "On SGLT2i lowers risk" is never displayed on an
+    acute sick-day patient, and every +risk driver precedes every -risk one.
+    """
+
+    @pytest.mark.parametrize("case_id", ["mrs-gupta", "mr-patel"])
+    def test_analyze_note_positives_precede_protective(self, client, case_id):
+        response = client.post("/api/analyze-note", json={"case_id": case_id})
+        assert response.status_code == 200, response.text
+        payload = response.json()
+
+        stage1_drivers = payload["stage1"]["top_drivers"]
+        presentation_drivers = payload["drivers"]
+        assert stage1_drivers and presentation_drivers, case_id
+
+        _assert_positives_first(stage1_drivers, "shap", f"{case_id} stage1.top_drivers")
+        _assert_positives_first(
+            presentation_drivers, "contribution", f"{case_id} drivers"
+        )
+
+    @pytest.mark.parametrize("case_id", ["mrs-gupta", "mr-patel"])
+    def test_analyze_note_med_sglt2_never_negative(self, client, case_id):
+        response = client.post("/api/analyze-note", json={"case_id": case_id})
+        assert response.status_code == 200, response.text
+        payload = response.json()
+
+        for d in payload["stage1"]["top_drivers"]:
+            is_sglt2 = d["feature"] == "home_sglt2i" or "sglt2" in d["label"].lower()
+            if is_sglt2:
+                assert d["shap"] > 0, (
+                    f"{case_id}: med_sglt2 surfaced with negative contribution "
+                    f"({d['label']}, shap={d['shap']})"
+                )
+        # and the same guarantee on the presentation list
+        for d in payload["drivers"]:
+            if "sglt2" in str(d["feature"]).lower():
+                assert d["contribution"] > 0, f"{case_id}: {d}"
+
+    def test_engine_filters_negative_observational_med_weights(self, predictions):
+        for case_id in ("mrs-gupta", "mr-patel", "mrs-chen"):
+            for d in predictions[case_id].top_drivers:
+                if d.feature == "home_sglt2i":
+                    assert d.shap > 0, f"{case_id}: med_sglt2 driver has shap={d.shap}"
+
+    def test_rerank_lens_never_leads_with_protective_on_critical_patients(self, client):
+        for lens in ("shap", "modifiable", "renal", "overnight"):
+            response = client.post(
+                "/api/rerank-drivers", json={"case_id": "mrs-gupta", "lens": lens}
+            )
+            assert response.status_code == 200, response.text
+            _assert_positives_first(
+                response.json()["ordered_drivers"], "shap", f"mrs-gupta lens={lens}"
+            )
+
+    def test_rerank_explicit_drivers_on_critical_case_keep_positives_first(self, client):
+        response = client.post(
+            "/api/rerank-drivers",
+            json={
+                "case_id": "mrs-gupta",
+                "lens": "shap",
+                "drivers": [
+                    {"feature": "a", "label": "Protective big", "value": 1,
+                     "shap": -0.9, "modifiable": False},
+                    {"feature": "b", "label": "Positive small", "value": 1,
+                     "shap": 0.1, "modifiable": False},
+                    {"feature": "c", "label": "Positive big", "value": 1,
+                     "shap": 0.5, "modifiable": False},
+                ],
+            },
+        )
+        assert response.status_code == 200, response.text
+        _assert_positives_first(
+            response.json()["ordered_drivers"], "shap", "explicit drivers on mrs-gupta"
+        )
+
+    def test_format_alert_leads_with_the_100_point_risk_score(self):
+        body = sms_service.format_alert(
+            tier="critical",
+            ward="4A",
+            room="4A-03",
+            patient_label="Mrs. Gupta",
+            probability_72h=0.1533,
+            poc_interval="q1–2h POC glucose",
+        )
+
+        assert "Risk Score 76/100" in body
+        assert "Risk Score 76/100 (15.3% 72h prob)" in body
+        # the 0-100 index leads the numeric readouts, right after the bed line
+        assert body.startswith("[SURAKSHA CRITICAL] Ward 4A Rm 4A-03 (Mrs. Gupta): Risk Score 76/100")
+        assert body == (
+            "[SURAKSHA CRITICAL] Ward 4A Rm 4A-03 (Mrs. Gupta): "
+            "Risk Score 76/100 (15.3% 72h prob) | "
+            "Cadence: q1–2h POC glucose. Review basal insulin & hold sick-day agents in Suraksha."
+        )

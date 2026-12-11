@@ -189,7 +189,15 @@ function rationaleFor(d: ShapDriver, lens: RerankLens, query?: string): string {
 /** Instant local rerank — deterministic relevance over the driver text. */
 export function localRerankDrivers(drivers: ShapDriver[], lens: RerankLens, query?: string): RerankResult {
   const absC = (d: ShapDriver): number => Math.abs(d.contribution);
-  const byC = (a: ShapDriver, b: ShapDriver): number => absC(b) - absC(a);
+  // +risk (red) ALWAYS ranks above -risk (green) — then by |SHAP| magnitude
+  // (P0 ranking fix): a protective driver never outranks a risk driver it
+  // merely happens to beat on absolute contribution.
+  const byC = (a: ShapDriver, b: ShapDriver): number => {
+    const aPos = a.contribution > 0 ? 1 : 0;
+    const bPos = b.contribution > 0 ? 1 : 0;
+    if (aPos !== bPos) return bPos - aPos; // +risk ALWAYS above -risk
+    return absC(b) - absC(a);
+  };
 
   let sorted = [...drivers];
   if (lens === 'ml') {

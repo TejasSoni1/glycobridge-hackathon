@@ -74,11 +74,21 @@ export default function Act1RiskReveal({ analysis, apiMode, onQuickIntake }: Act
 
         {/* Right 5 — verdict + whisker + cohort anchors */}
         <div className="lg:col-span-5">
+          {/* The BOLD 0–100 Suraksha Risk Index hero (76 / 100) with the true
+           * 0–100 radial arc (median tick + 50 action tick) and the crisp
+           * mono sub-line carrying the calibrated probability underneath.
+           * Mrs. Chen's calm negative stays in ink (L5 — no alarm styling). */}
           <RiskHero
             value={a.probability_72h}
-            caption="72-hr hypoglycemia probability"
+            caption="Suraksha Risk Index"
             tone={calm ? 'ink' : 'danger'}
             size={72}
+            showArc
+            gimMedian={a.gim_median}
+            ticks={[
+              { at: a.gim_median, color: '#A8A29E' },
+              { at: a.action_threshold, color: '#B91C1C' },
+            ]}
           />
           <div className="mt-6">
             <WhiskerRail analysis={a} cf={null} />

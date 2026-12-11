@@ -1,6 +1,7 @@
 import type { CSSProperties } from 'react';
 import type { Analysis, CounterfactualResult, Severity, ShrMetrics } from '../types';
 import { useAnimatedNumber, usePrefersReducedMotion } from '../lib/animate';
+import { computeRiskScore100 } from '../lib/counterfactual';
 import { Card, SectionLabel, StatusChip } from './ui';
 
 // ---------------------------------------------------------------------------
@@ -9,20 +10,23 @@ import { Card, SectionLabel, StatusChip } from './ui';
 //   · ContrastPair — the editorial 4.3 vs 8.1 focal object with the animated
 //     SVG Glucose Drop Track (8.1 ──↘ −47%──▶ 4.3) gliding toward the
 //     pulsing 4.0 danger line, printed through the typography (Tufte-style).
-//   · RiskHero — the one Newsreader hero numeral per act, with an optional
-//     animated radial risk arc (suraksha-arc-draw) + etched median / action /
-//     critical ticks on a smart 0–40 gauge.
-//   · WhiskerRail — smart clinical rail (0–40% when the calibrated story
-//     fits, else 0–100%) with the 90% conformal whisker and three etched
-//     anchors (L2: a number without its reference is propaganda).
+//   · RiskHero — the one Newsreader hero numeral per act: the BOLD 0–100
+//     Suraksha Risk Index (76 / 100) with an optional animated radial arc
+//     (suraksha-arc-draw) on a true 0–100 gauge with the 50 action tick, and
+//     a crisp mono sub-line carrying the calibrated probability as its
+//     transparent statistical backing.
+//   · WhiskerRail — the true 0–100 score rail with the 90% conformal whisker
+//     mapped through computeRiskScore100 and etched median / action anchors
+//     (L2: a number without its reference is propaganda).
 // The default export keeps the workstation signature { analysis, cf }.
 // Two accents exactly (L5) — the hero never color-morphs through amber.
 // ---------------------------------------------------------------------------
 
 const MONO = '"IBM Plex Mono", ui-monospace, SFMono-Regular, Menlo, monospace';
 
-/** The 15% critical-risk escalation line etched beside the 8% action threshold. */
-const CRITICAL_LINE = 0.15;
+/** GlucoGuard Stage 1 ensemble's hidden-test AUROC — the fixed model
+ *  constant printed in the hero sub-line (C=0.827). */
+const GLUCOGUARD_C = '0.827';
 
 const severityLabels: Record<Severity, string> = {
   critical: 'Critical',
@@ -31,21 +35,15 @@ const severityLabels: Record<Severity, string> = {
   info: 'Info',
 };
 
-/** 15.3% — one decimal kept only when needed ("6.2%", "15%"). */
-const pctFine = (v: number): string => {
-  const s = (v * 100).toFixed(1);
-  return `${s.endsWith('.0') ? s.slice(0, -2) : s}%`;
-};
-
-/** Round percent — whisker bounds, ticks. */
-const pct = (v: number): string => `${Math.round(v * 100)}%`;
-
 /** Percentage-point delta — one decimal kept only when fractional ("−9.1",
- *  "−23"): the calibrated re-score emits fractional deltas (15.3% → 6.2%). */
+ *  "−37"): the calibrated re-score emits fractional deltas (15.3% → 6.2%). */
 const fmtPts = (v: number): string => {
   const s = v.toFixed(1);
   return s.endsWith('.0') ? s.slice(0, -2) : s;
 };
+
+/** One-decimal calibrated probability ("15.3%") — the sub-line backing. */
+const pctFine = (v: number): string => `${(v * 100).toFixed(1)}%`;
 
 // ---------------------------------------------------------------------------
 // ContrastPair — Act 1 focal visual. Two Newsreader numerals pinned to a
@@ -165,10 +163,15 @@ export function ContrastPair({ shr, hba1c }: { shr: ShrMetrics; hba1c?: string }
 
 // ---------------------------------------------------------------------------
 // RiskHero — the single biggest numeral in the product, rendered once per
-// act. Newsreader 64px; tone is the caller's clinical statement (L5): danger
-// for risk above the action threshold, ink for the calm negative, teal for
-// risk reduced below it. Optional showArc renders a subtle animated radial
-// risk arc beside the numeral (suraksha-arc-draw) with the threshold tick.
+// act: the BOLD 0–100 Suraksha Risk Index (computeRiskScore100), e.g. 76
+// with a small "/ 100" beside it. Tone is the caller's clinical statement
+// (L5): danger for risk above the action threshold (score 50), ink for the
+// calm negative, teal for risk reduced below it. Optional showArc renders a
+// subtle animated radial arc (suraksha-arc-draw) on the TRUE 0–100 gauge
+// with the threshold tick at 50. The crisp mono sub-line directly below the
+// hero prints the calibrated probability as its transparent statistical
+// backing — full form with the GIM base-rate multiple for alarm tones, the
+// short calm form for the ink negative.
 // ---------------------------------------------------------------------------
 
 const ARC_R = 19;
@@ -182,24 +185,17 @@ const arcPoint = (r: number, f: number): { x: number; y: number } => {
 
 function RiskArc({
   fraction,
-  threshold,
   color,
-  scaleMax = 1,
   ticks,
 }: {
-  /** Arc fill as a fraction of the gauge — clamp(value / scaleMax, 0, 1). */
+  /** Arc fill as a fraction of the true 0–100 score gauge — clamp(score / 100, 0, 1). */
   fraction: number;
-  /** Legacy single tick as a 0..1 value, used only when `ticks` is absent. */
-  threshold: number;
   color: string;
-  /** Gauge denominator — fractions map value / scaleMax (default 1 = 0–100%). */
-  scaleMax?: number;
-  /** Etched reference ticks (0..1 values); replaces the single threshold tick. */
+  /** Etched reference ticks as 0..1 gauge fractions (score / 100). */
   ticks?: { at: number; color?: string }[];
 }) {
   const start = arcPoint(ARC_R, 0);
   const end = arcPoint(ARC_R, 1);
-  const etchTicks: { at: number; color?: string }[] = ticks && ticks.length > 0 ? ticks : [{ at: threshold }];
   return (
     <svg viewBox="0 0 48 48" className="h-11 w-11" aria-hidden>
       {/* track */}
@@ -220,12 +216,12 @@ function RiskArc({
         className="suraksha-arc-draw"
         style={{ ['--suraksha-arc-len' as string]: ARC_LEN, ['--suraksha-arc-end' as string]: ARC_LEN * (1 - fraction) } as CSSProperties}
       />
-      {/* etched reference ticks — median / 8% action / 15% critical on the
-          smart scale, or the single threshold tick when ticks is absent
-          (tick fractions clamp to the gauge ends via arcPoint) */}
-      {etchTicks.map((t, i) => {
-        const a = arcPoint(15.5, t.at / scaleMax);
-        const b = arcPoint(22.5, t.at / scaleMax);
+      {/* etched reference ticks — the GIM median and the 50 action anchor on
+          the true 0–100 gauge (tick fractions clamp to the gauge ends via
+          arcPoint) */}
+      {(ticks ?? []).map((t, i) => {
+        const a = arcPoint(15.5, t.at);
+        const b = arcPoint(22.5, t.at);
         return (
           <line
             key={i}
@@ -253,35 +249,64 @@ export function RiskHero({
   arcThreshold = 0.08,
   scaleMax = 1,
   ticks,
+  gimMedian,
+  subLine,
 }: {
-  /** 0..1 probability. */
+  /** 0..1 probability — mapped onto the 0–100 score hero. */
   value: number;
   caption?: string;
   tone?: 'danger' | 'ink' | 'teal';
-  /** Optional stroke-through antecedent ("15.3% → 6.2%"). */
+  /** Optional stroke-through antecedent probability — renders the "76 → 39" score morph. */
   strikeFrom?: number;
   /** Hero height in px — 56–72 range (§3.4). */
   size?: 56 | 64 | 72;
   /** Render the subtle animated radial risk arc beside the numeral. */
   showArc?: boolean;
-  /** Threshold fraction the arc's tick marks when `ticks` is absent (default the 8% action line). */
+  /** Threshold probability the arc's tick marks when `ticks` is absent
+   *  (default the 8% action line, which anchors at score 50). */
   arcThreshold?: number;
-  /** Smart-scale denominator for the arc — fraction = clamp(value / scaleMax, 0, 1)
-   *  (default 1 keeps the legacy 0–100% gauge). The numeral always prints the
-   *  true percent; only the arc is scaled. */
+  /** Legacy — ignored: the arc is hard-wired to the true 0–100 score gauge.
+   *  Retained so existing callers keep compiling. */
   scaleMax?: number;
-  /** Etched arc ticks (0..1 values + optional stroke); overrides the single threshold tick. */
+  /** Etched arc ticks as 0..1 probabilities (median, action, …) — mapped
+   *  through computeRiskScore100 onto the 0–100 gauge. */
   ticks?: { at: number; color?: string }[];
+  /** 0..1 GIM ward base rate — powers the "6.1× GIM base rate" sub-line. */
+  gimMedian?: number;
+  /** Full sub-line override (Act 3's "15.3% → 6.2% calibrated prob"). */
+  subLine?: string;
 }) {
-  const animated = useAnimatedNumber(value * 100, 300);
+  void scaleMax; // legacy prop — see doc above.
+  // The bold 0–100 Suraksha Risk Index — the primary clinical acuity score.
+  const score = computeRiskScore100(value);
+  const animated = useAnimatedNumber(score, 300);
   const toneCls = tone === 'danger' ? 'text-danger' : tone === 'teal' ? 'text-teal' : 'text-ink';
   const arcColor = tone === 'danger' ? '#B91C1C' : tone === 'teal' ? '#0F766E' : '#141413';
+
+  // Arc ticks on the true 0–100 gauge: caller probabilities map through
+  // computeRiskScore100; the 8% action threshold anchors at exactly 50.
+  const arcTicks = (ticks && ticks.length > 0
+    ? ticks
+    : [{ at: arcThreshold, color: '#B91C1C' }]
+  ).map((t) => ({ at: computeRiskScore100(t.at) / 100, color: t.color }));
+
+  // Crisp mono sub-line — the calibrated probability backing the score. The
+  // calm negative reads short ("2.7% calibrated 72h prob"); alarm tones carry
+  // the GIM base-rate multiple and the model's discrimination constant.
+  const monoSub =
+    subLine ??
+    (tone === 'ink'
+      ? `${pctFine(value)} calibrated 72h prob`
+      : gimMedian != null && gimMedian > 0
+        ? `${pctFine(value)} calibrated 72h probability · ${(value / gimMedian).toFixed(1)}× GIM base rate (GlucoGuard C=${GLUCOGUARD_C})`
+        : `${pctFine(value)} calibrated 72h probability`);
+
   return (
     <div>
       <div className="flex flex-wrap items-center gap-x-3">
         {strikeFrom != null && (
           <span className="font-mono text-[20px] font-medium text-ink-60 line-through decoration-ink-35 tabular-nums">
-            {strikeFrom * 100 > 99 ? Math.round(strikeFrom * 100) : (strikeFrom * 100).toFixed(1)}%
+            {computeRiskScore100(strikeFrom)}
           </span>
         )}
         {strikeFrom != null && (
@@ -291,29 +316,36 @@ export function RiskHero({
           className={`font-display font-semibold leading-[0.95] tracking-[-0.02em] tabular-nums transition-colors duration-300 ${toneCls}`}
           style={{ fontSize: `${size}px` }}
         >
-          {animated.toFixed(1)}%
+          {Math.round(animated)}
+        </span>
+        <span
+          className="font-display font-medium text-ink-35 tabular-nums"
+          style={{ fontSize: `${Math.round(size * 0.31)}px` }}
+        >
+          / 100
         </span>
         {showArc && (
           <span className="ml-1 inline-flex shrink-0 items-center">
             <RiskArc
-              fraction={Math.min(1, Math.max(0, animated / 100 / scaleMax))}
-              threshold={arcThreshold}
+              fraction={Math.min(1, Math.max(0, animated / 100))}
               color={arcColor}
-              scaleMax={scaleMax}
-              ticks={ticks}
+              ticks={arcTicks}
             />
           </span>
         )}
       </div>
+      <div className="mt-1.5 font-mono text-[12px] tabular-nums text-ink-60">{monoSub}</div>
       {caption && <div className="mt-2 text-[14px] text-ink-60">{caption}</div>}
     </div>
   );
 }
 
 // ---------------------------------------------------------------------------
-// WhiskerRail — the 90% conformal whisker over a smart clinical rail (0–40%
-// when the calibrated story fits, else 0–100%) with the three etched anchors
-// beside the point: GIM median · 8% action threshold · 15% critical (L2).
+// WhiskerRail — the 90% conformal whisker on the TRUE 0–100 Suraksha Risk
+// Index rail: every anchor maps through computeRiskScore100 (the 8% action
+// threshold anchors at exactly 50). Three etched references (L2): the GIM
+// median tick ("median 12"), the action line ("action 50"), and the
+// conformal bounds themselves ([53, 90] for Gupta's [0.086, 0.257]).
 // ---------------------------------------------------------------------------
 
 export function WhiskerRail({ analysis, cf }: { analysis: Analysis; cf: CounterfactualResult | null }) {
@@ -322,13 +354,17 @@ export function WhiskerRail({ analysis, cf }: { analysis: Analysis; cf: Counterf
   const atAt = analysis.action_threshold;
   const pointAt = cf ? cf.probability : analysis.probability_72h;
 
-  // Smart clinical scale: calibrated 2.5% base-rate inpatient probabilities
-  // (e.g. 15.3% Gupta, 22.2% Patel) breathe cleanly on a 0–40% rail instead
-  // of crowding onto the left edge of a 0–100% track. The rail opens to the
-  // legacy 0–100% only when the whisker or the point estimate outgrows 38%.
-  const scaleMax = Math.max(hi, pointAt) <= 0.38 ? 0.4 : 1.0;
-  const toPct = (v: number): number => Math.min(98, Math.max(2, (v / scaleMax) * 100));
-  const rawPct = (v: number): number => Math.min(99.5, Math.max(0.5, (v / scaleMax) * 100));
+  // TRUE 0–100 score scale — the rail IS the Suraksha Risk Index; the point,
+  // the whisker bounds and every reference anchor map through
+  // computeRiskScore100 (8% action threshold = exactly 50).
+  const medianScore = computeRiskScore100(gimAt); // 12
+  const actionScore = computeRiskScore100(atAt); // 50 — exact anchor
+  const loScore = computeRiskScore100(lo); // 53
+  const hiScore = computeRiskScore100(hi); // 90
+  const pointScore = computeRiskScore100(pointAt); // 76
+
+  const toPct = (score: number): number => Math.min(98, Math.max(2, score));
+  const rawPct = (score: number): number => Math.min(99.5, Math.max(0.5, score));
 
   const glide = 'transition-all duration-300 ease-out';
 
@@ -337,45 +373,34 @@ export function WhiskerRail({ analysis, cf }: { analysis: Analysis; cf: Counterf
       <div
         aria-hidden
         className="absolute -top-1 -bottom-1 w-px bg-ink-35"
-        style={{ left: `${rawPct(gimAt)}%` }}
+        style={{ left: `${rawPct(medianScore)}%` }}
       />
-      <div
-        aria-hidden
-        className="absolute -top-1 -bottom-1 w-px bg-danger"
-        style={{ left: `${rawPct(atAt)}%` }}
-      />
-      {/* the 15% critical line — same vermilion, slightly heavier weight than the action tick */}
+      {/* the 50 action line — the index's exact anchor, slightly heavier weight than the median tick */}
       <div
         aria-hidden
         className="absolute -top-1 -bottom-1 w-[2px] bg-danger"
-        style={{ left: `${rawPct(CRITICAL_LINE)}%` }}
+        style={{ left: `${rawPct(actionScore)}%` }}
       />
     </>
   );
 
   return (
-    <div>
+    <div title="90% conformal interval on the 0–100 Suraksha Risk Index">
       {/* Reference tick labels above the track, staggered across two rows so
-          they never collide: median + critical on the top row (6.25% and
-          37.5% on the 0–40 scale), the action line on the bottom row (20%). */}
+          they never collide: median on the top row (12), the 50 action line
+          on the bottom row. */}
       <div className="relative mb-1 h-9">
         <div
           className="absolute top-0 whitespace-nowrap text-[10px] font-medium text-ink-60"
-          style={{ left: `${toPct(gimAt)}%` }}
+          style={{ left: `${toPct(medianScore)}%` }}
         >
-          median {pctFine(gimAt)}
-        </div>
-        <div
-          className="absolute top-0 whitespace-nowrap text-[10px] font-semibold text-danger"
-          style={{ left: `${toPct(CRITICAL_LINE)}%` }}
-        >
-          critical {pct(CRITICAL_LINE)}
+          median {medianScore}
         </div>
         <div
           className="absolute bottom-0 whitespace-nowrap text-[10px] font-semibold text-danger"
-          style={{ left: `${toPct(atAt)}%` }}
+          style={{ left: `${toPct(actionScore)}%` }}
         >
-          action {pct(atAt)}
+          action {actionScore}
         </div>
       </div>
 
@@ -384,18 +409,18 @@ export function WhiskerRail({ analysis, cf }: { analysis: Analysis; cf: Counterf
         {ticks}
         <div
           className={`absolute inset-y-0 rounded-full border border-teal-border bg-teal-tint ${glide}`}
-          style={{ left: `${rawPct(lo)}%`, width: `${Math.max(2, rawPct(hi) - rawPct(lo))}%` }}
+          style={{ left: `${rawPct(loScore)}%`, width: `${Math.max(2, rawPct(hiScore) - rawPct(loScore))}%` }}
         />
         <div
           className={`absolute top-1/2 h-2.5 w-2.5 -translate-x-1/2 -translate-y-1/2 rounded-full border-2 border-surface bg-ink shadow-quiet ${glide}`}
-          style={{ left: `${toPct(pointAt)}%` }}
+          style={{ left: `${toPct(pointScore)}%` }}
         />
       </div>
-      <div className="relative mt-1 h-4 font-mono text-[10px] text-ink-60">
-        <span className="absolute -translate-x-1/2 whitespace-nowrap" style={{ left: `${toPct(lo)}%` }}>{pct(lo)}</span>
-        <span className="absolute -translate-x-1/2 whitespace-nowrap" style={{ left: `${toPct(hi)}%` }}>{pct(hi)}</span>
-        <span className="absolute left-0">0%</span>
-        <span className="absolute right-0">{Math.round(scaleMax * 100)}%</span>
+      <div className="relative mt-1 h-4 font-mono text-[10px] tabular-nums text-ink-60">
+        <span className="absolute -translate-x-1/2 whitespace-nowrap" style={{ left: `${toPct(loScore)}%` }}>{loScore}</span>
+        <span className="absolute -translate-x-1/2 whitespace-nowrap" style={{ left: `${toPct(hiScore)}%` }}>{hiScore}</span>
+        <span className="absolute left-0">0</span>
+        <span className="absolute right-0">100</span>
       </div>
     </div>
   );
@@ -505,40 +530,38 @@ export default function VerdictCard({ analysis, cf }: { analysis: Analysis; cf: 
   const base = analysis.probability_72h;
   const effective = cf ? cf.probability : base;
 
-  // Two accents exactly (L5): vermilion above the action threshold, teal once
-  // titration brings the effective risk below it. No amber mood-ring.
+  // Two accents exactly (L5): vermilion above the action threshold (score
+  // 50), teal once titration brings the effective score below it. No amber
+  // mood-ring.
   const belowThreshold = cf != null && effective < analysis.action_threshold;
   const tone: 'danger' | 'teal' = belowThreshold ? 'teal' : 'danger';
 
-  // One smart clinical scale for the hero arc: 0–40% when the whole
-  // calibrated story fits, else the legacy 0–100% gauge. The numeral always
-  // prints the true percent (15.3%) — only the arc stretch is scaled.
-  const intervalUpper = cf?.interval?.[1] ?? analysis.conformal_interval_90[1];
-  const scaleMax = Math.max(intervalUpper, analysis.probability_72h, cf?.probability ?? 0) <= 0.38 ? 0.4 : 1.0;
+  // Arc ticks on the true 0–100 score gauge — the GIM median (12) etched in
+  // grey, the 8% action threshold anchoring at exactly 50 in vermilion.
   const arcTicks = [
     { at: analysis.gim_median, color: '#A8A29E' },
     { at: analysis.action_threshold, color: '#B91C1C' },
-    { at: CRITICAL_LINE, color: '#B91C1C' },
   ];
+  // Score-space morph delta — 76 → 39 reads as −37 pts on the index.
+  const scoreDelta = computeRiskScore100(effective) - computeRiskScore100(base);
 
   const chipSeverity: Severity = cf == null ? analysis.severity : belowThreshold ? 'stable' : 'caution';
   const sevLabel = severityLabels[chipSeverity];
 
   return (
     <Card className="p-5">
-      {/* Hero readout — numeral + animated radial risk arc (median / action / critical ticks). */}
+      {/* Hero readout — the 0–100 score hero + animated radial arc (median / 50 action ticks). */}
       <div className="flex items-start justify-between gap-4">
         <div className="min-w-0">
-          <SectionLabel>72h hypoglycemia probability</SectionLabel>
+          <SectionLabel>Suraksha Risk Index · 72h</SectionLabel>
           <div className="mt-1.5">
             <RiskHero
               value={effective}
-              caption={cf ? `Proposed levers applied (${cf.delta_pts > 0 ? '+' : ''}${fmtPts(cf.delta_pts)} pts)` : undefined}
+              caption={cf ? `Proposed levers applied (${scoreDelta > 0 ? '+' : ''}${fmtPts(scoreDelta)} pts)` : undefined}
               tone={tone}
               strikeFrom={cf != null ? base : undefined}
               showArc
-              arcThreshold={analysis.action_threshold}
-              scaleMax={scaleMax}
+              gimMedian={analysis.gim_median}
               ticks={arcTicks}
             />
           </div>

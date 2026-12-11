@@ -63,13 +63,30 @@ export interface DriverLensProps {
 
 /** Act 2 focal object — the reranked driver list. */
 export function DriverLens({ analysis, lens, onLensChange }: DriverLensProps) {
-  // The fixed driver pool: top 6 by |SHAP| — every lens re-orders this pool.
+  // The fixed driver pool: top 6, +risk (red) ALWAYS above -risk (green).
+  // For a high-risk patient (≥ action threshold) protective sglt2/dpp4/
+  // metformin/empagliflozin rows are dropped entirely so the pool reads as
+  // genuine +risk clinical drivers; positives then sort by |SHAP| magnitude
+  // above the negatives, never below them (P0 ranking fix).
   const pool = useMemo(
     () =>
       [...analysis.drivers]
-        .sort((a, b) => Math.abs(b.contribution) - Math.abs(a.contribution))
+        .filter(
+          (d) =>
+            !(
+              analysis.probability_72h >= analysis.action_threshold &&
+              d.contribution < 0 &&
+              /sglt2|dpp[-\s]?4|metformin|empagliflozin/i.test(d.feature)
+            ),
+        )
+        .sort((a, b) => {
+          const aPos = a.contribution > 0 ? 1 : 0;
+          const bPos = b.contribution > 0 ? 1 : 0;
+          if (aPos !== bPos) return bPos - aPos; // +risk ALWAYS above -risk
+          return Math.abs(b.contribution) - Math.abs(a.contribution);
+        })
         .slice(0, 6),
-    [analysis.drivers],
+    [analysis.drivers, analysis.probability_72h, analysis.action_threshold],
   );
   const mlRank = useMemo(() => new Map(pool.map((d, i) => [d.feature, i])), [pool]);
   const maxAbs = useMemo(() => Math.max(...pool.map((d) => Math.abs(d.contribution)), 1), [pool]);
@@ -102,7 +119,9 @@ export function DriverLens({ analysis, lens, onLensChange }: DriverLensProps) {
   }, [analysis.case_id, analysis.drivers, lens, customText]);
 
   // Displayed order: rerank order filtered to the pool (robust to any backend
-  // response) — falls back to the ML SHAP order.
+  // response) — falls back to the ML SHAP order. For a high-risk patient the
+  // reranked view still keeps +risk drivers above -risk drivers, unless the
+  // lens is an explicit protective-factor query (custom focus) (P0 ranking fix).
   const displayed: ShapDriver[] = useMemo(() => {
     if (lens === 'ml' || !rerank) return pool;
     const byFeature = new Map(pool.map((d) => [d.feature, d]));
@@ -114,8 +133,16 @@ export function DriverLens({ analysis, lens, onLensChange }: DriverLensProps) {
         byFeature.delete(entry.feature);
       }
     }
-    return [...ordered, ...byFeature.values()];
-  }, [lens, pool, rerank]);
+    let shown = [...ordered, ...byFeature.values()];
+    const highRisk = analysis.probability_72h >= analysis.action_threshold;
+    if (highRisk && lens !== 'custom') {
+      shown = [
+        ...shown.filter((d) => d.contribution > 0),
+        ...shown.filter((d) => d.contribution <= 0),
+      ];
+    }
+    return shown;
+  }, [lens, pool, rerank, analysis.probability_72h, analysis.action_threshold]);
 
   const entryFor = (feature: string): RerankEntry | undefined => rerank?.order.find((e) => e.feature === feature);
 

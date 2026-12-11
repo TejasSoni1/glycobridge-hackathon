@@ -169,7 +169,7 @@ export default function BedFlyoutPanel({ bed, onClose, onOpenWorkspace, onSmsSen
 
           {/* animated risk gauge */}
           <div className="mt-4 flex items-center gap-4 rounded-[10px] border border-hairline bg-canvas/70 px-4 py-3">
-            <svg viewBox="0 0 120 66" className="h-[52px] w-[96px]" role="img" aria-label={`${view.pct}% 72-hour risk gauge on a 0-${Math.round(gaugeScale * 100)}% scale`}>
+            <svg viewBox="0 0 120 66" className="h-[52px] w-[96px]" role="img" aria-label={`Suraksha Risk Index ${riskIndex} of 100 — ${(view.p01 * 100).toFixed(1)}% calibrated 72h probability on a 0-${Math.round(gaugeScale * 100)}% gauge`}>
               <path d="M 16 58 A 44 44 0 0 1 104 58" fill="none" stroke="#E5E2DC" strokeWidth={7} strokeLinecap="round" />
               {/* 8% action-line tick — the one printed rule on the gauge. */}
               {(() => {

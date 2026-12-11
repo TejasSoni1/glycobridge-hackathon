@@ -46,7 +46,7 @@ import wave
 from contextlib import asynccontextmanager
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Literal
+from typing import Any, Literal, Optional
 
 from dotenv import load_dotenv
 from fastapi import Body, FastAPI, File, Form, HTTPException, Query, Request, UploadFile
@@ -3384,9 +3384,18 @@ def _normalize_driver(row: schemas.RerankDriverInput) -> dict[str, Any]:
     }
 
 
-def _resolve_lens_drivers(body: schemas.RerankDriversRequest) -> tuple[str, list[dict[str, Any]]]:
+def _driver_risk_group(driver: dict[str, Any]) -> int:
+    """Sort group for one driver: 0 = risk-raising (+risk), 1 = protective (-risk)."""
+
+    return 0 if float(driver.get("shap") or 0.0) > 0 else 1
+
+
+def _resolve_lens_drivers(
+    body: schemas.RerankDriversRequest,
+) -> tuple[str, Optional[float], list[dict[str, Any]]]:
     """Driver list for the request: explicit drivers win, else the (alias
-    resolved) case's Stage 1 prediction. Returns (canonical case_id or '', drivers)."""
+    resolved) case's Stage 1 prediction. Returns (canonical case_id or '',
+    the case's calibrated probability when a case was resolved, drivers)."""
 
     resolved_id = ""
     if body.case_id:
@@ -3396,7 +3405,7 @@ def _resolve_lens_drivers(body: schemas.RerankDriversRequest) -> tuple[str, list
     if body.drivers:
         drivers = [_normalize_driver(d) for d in body.drivers if d.feature]
         if drivers:
-            return resolved_id, drivers
+            return resolved_id, _case_probability(resolved_id), drivers
     if not body.case_id:
         raise HTTPException(status_code=422, detail="provide case_id or a non-empty drivers list")
     try:
@@ -3406,7 +3415,18 @@ def _resolve_lens_drivers(body: schemas.RerankDriversRequest) -> tuple[str, list
     drivers = [_normalize_driver(schemas.RerankDriverInput(**d.model_dump())) for d in stage1.top_drivers]
     if not drivers:
         raise HTTPException(status_code=422, detail=f"case {resolved_id} produced no drivers to re-rank")
-    return resolved_id, drivers
+    return resolved_id, stage1.probability_72h, drivers
+
+
+def _case_probability(case_id: str) -> Optional[float]:
+    """Calibrated Stage 1 probability for a resolved case (None when unknown)."""
+
+    if not case_id:
+        return None
+    try:
+        return _stage1_predict(get_case(case_id).features, case_id).probability_72h
+    except KeyError:
+        return None
 
 
 def _driver_document_text(d: dict[str, Any]) -> str:
@@ -3471,7 +3491,7 @@ def rerank_drivers(body: RerankDriversBody) -> dict[str, Any]:
     else:
         query_used = LENS_QUERIES[lens]
 
-    resolved_id, drivers = _resolve_lens_drivers(body)
+    resolved_id, case_probability, drivers = _resolve_lens_drivers(body)
 
     # SHAP ranks: 1..N by absolute contribution (stable on ties by input order)
     n = len(drivers)
@@ -3499,8 +3519,25 @@ def rerank_drivers(body: RerankDriversBody) -> dict[str, Any]:
         mode = "fallback"
     scores = [round(s, 3) for s in scores]
 
-    # Lens ranks: 1..N by relevance score (ties broken by |shap| then input order)
-    rerank_order = sorted(range(n), key=lambda i: (-scores[i], -abs(drivers[i]["shap"]), i))
+    # Lens ranks: 1..N by relevance score. Ties never let a protective (-risk)
+    # driver outrank a risk-raising (+risk) one: positives win the tie, then
+    # |shap|, then input order.
+    rerank_order = sorted(
+        range(n),
+        key=lambda i: (-scores[i], _driver_risk_group(drivers[i]), -abs(drivers[i]["shap"]), i),
+    )
+    if mode == "fallback" or (
+        case_probability is not None and case_probability >= stage1_engine.ACTION_THRESHOLD
+    ):
+        # Offline lexical fallback (and every high-band patient at/above the 8%
+        # action threshold, i.e. the critical/severe demo cases) must not let
+        # negative protective drivers crowd the top slots: group all +risk
+        # drivers strictly ahead of -risk ones, lens relevance still ordering
+        # each group.
+        rerank_order = sorted(
+            range(n),
+            key=lambda i: (_driver_risk_group(drivers[i]), -scores[i], -abs(drivers[i]["shap"]), i),
+        )
     ordered: list[dict[str, Any]] = []
     for rank, idx in enumerate(rerank_order, start=1):
         d = drivers[idx]

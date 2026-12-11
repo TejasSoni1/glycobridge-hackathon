@@ -1,18 +1,25 @@
 import { useEffect, useState } from 'react';
 import type { Analysis, CounterfactualResult, HazardPoint } from '../types';
 import { staggerDelay, useAnimatedHazard } from '../lib/animate';
+import { computeRiskScore100 } from '../lib/counterfactual';
 import { Card, CardHeader } from './ui';
 
 // ---------------------------------------------------------------------------
 // HazardTrajectoryChart (DESIGN_SPEC_V2 §5.1/§5.3) — hand-crafted SVG of the
 // Stage 1 discrete-time cumulative hazard, monotone Hermite interpolation
-// kept verbatim (no overshoot). One component, three densities:
-//   · 'full'    — workstation figure: dynamic y-axis, conformal ribbon, dashed
-//                 teal counterfactual overlay, hover crosshair + clinical
-//                 tooltip, legend. Motion 300ms.
+// kept verbatim (no overshoot). The Y-axis IS the 0–100 Suraksha Risk Index:
+// every HazardPoint (p, lo, hi) maps through computeRiskScore100 so the 72h
+// curve rises 0 → 76 (Mrs. Gupta) / 0 → 87 (Mr. Patel) on a crisp 0–100 axis
+// (0·25·50·75·100) with the 50 action line across the exact center, and the
+// Act 3 counterfactual visibly sinks 76 → 39 across the midline. The hover
+// tooltip prints BOTH the Risk Score and the calibrated 72h probability.
+// One component, three densities:
+//   · 'full'    — workstation figure: 0–100 index axis, conformal ribbon,
+//                 dashed teal counterfactual overlay, hover crosshair +
+//                 clinical tooltip, legend. Motion 300ms.
 //   · 'spark'   — Act 1's serene sparkcurve: hairline curve + 6% ink ribbon +
-//                 8–24h shading + the action threshold — no gridlines, no
-//                 tooltip; five mono point labels only.
+//                 8–24h shading + the 50 action line — no gridlines, no
+//                 tooltip; five mono point labels only (index scores).
 //   · 'redraw'  — Act 3's supporting redraw: the effective curve sinks toward
 //                 the mitigated trajectory in a 3-step stagger (60ms offsets),
 //                 the untreated baseline stays behind as a hairline ghost.
@@ -20,7 +27,14 @@ import { Card, CardHeader } from './ui';
 // the peak pulse runs twice then rests.
 // ---------------------------------------------------------------------------
 
-const pct = (v: number): string => `${Math.round(v * 100)}%`;
+/** Map a cumulative probability onto the 0–100 Suraksha Risk Index for
+ *  plotting — the 8% action threshold anchors at exactly 50. t=0 (p ≤ 0.005)
+ *  starts cleanly at 0 so the trajectory rises from the floor. */
+const scoreOf = (p: number): number => (p <= 0.005 ? 0 : computeRiskScore100(p));
+
+/** One-decimal calibrated probability ("15.3%") — the tooltip's statistical
+ *  backing line under the Risk Score. */
+const pct1 = (v: number): string => `${(v * 100).toFixed(1)}%`;
 
 interface Pt {
   x: number;
@@ -118,47 +132,30 @@ export default function HazardTrajectoryChart({ analysis, cf, density = 'full' }
   const py0 = H - B; // y of 0%
   const py1 = T; //     y of Y_MAX
 
-  // Dynamic Y-axis — auto-scaled so the calibrated curves fill the figure:
-  // start at the smallest whole-percent ceiling over every baseline and
-  // counterfactual point / CI-upper, then shave 1% steps while shrinking
-  // still leaves the curve peak filling ≥55% of the chart height.
-  const dataHiMax = Math.max(
-    ...analysis.hazard.map((h) => Math.max(h.p, h.hi)),
-    ...(cf?.hazard.map((h) => Math.max(h.p, h.hi)) ?? [0]),
-  );
-  const curveMax = Math.max(
-    ...analysis.hazard.map((h) => h.p),
-    ...(cf?.hazard.map((h) => h.p) ?? [0]),
-  );
-  let Y_MAX = Math.max(0.01, Math.ceil(dataHiMax * 100) / 100);
-  while (Y_MAX - 0.01 >= dataHiMax && curveMax / (Y_MAX - 0.01) >= 0.55) Y_MAX -= 0.01;
-  Y_MAX = Math.min(1, Y_MAX);
-  // Whole-percent ticks: quarters at full scale, 1% steps on the calm 0–8%
-  // end (Mrs. Chen), 5% steps across the clinical 0–35% window.
-  const yTicks = (
-    Y_MAX >= 0.95
-      ? [0, 0.25, 0.5, 0.75, 1]
-      : Y_MAX <= 0.08
-        ? Array.from({ length: 9 }, (_, i) => i * 0.01)
-        : Array.from({ length: 20 }, (_, i) => i * 0.05)
-  ).filter((v) => v <= Y_MAX + 1e-9);
+  // TRUE 0–100 Y-axis — the curve IS the Suraksha Risk Index trajectory
+  // (computeRiskScore100 maps every point), so the quarters 0·25·50·75·100
+  // are etched with the 50 action line at the exact center (8% = 50/100).
+  const Y_MAX = 100;
+  const yTicks = [0, 25, 50, 75, 100];
 
   const x = (t: number): number => px0 + (Math.min(72, Math.max(0, t)) / 72) * (px1 - px0);
-  const y = (p: number): number => py0 - (Math.min(Y_MAX, Math.max(0, p)) / Y_MAX) * (py0 - py1);
+  const y = (score: number): number => py0 - (Math.min(Y_MAX, Math.max(0, score)) / Y_MAX) * (py0 - py1);
 
   // 300ms glide (§3.7 ceiling) — the whole figure morphs together.
   const { base: dispBase, cf: dispCf, cfActive } = useAnimatedHazard(analysis.hazard, cf?.hazard ?? null, 300);
 
-  const basePts = dispBase.map((h) => ({ x: x(h.t), y: y(h.p) }));
-  const loPts = dispBase.map((h) => ({ x: x(h.t), y: y(h.lo) }));
-  const hiPts = dispBase.map((h) => ({ x: x(h.t), y: y(h.hi) }));
-  const cfPts = dispCf.map((h) => ({ x: x(h.t), y: y(h.p) }));
+  // Each animated hazard point maps onto the 0–100 index (p, lo, hi alike),
+  // so the ribbon, the curve and the counterfactual all live in score space.
+  const basePts = dispBase.map((h) => ({ x: x(h.t), y: y(scoreOf(h.p)) }));
+  const loPts = dispBase.map((h) => ({ x: x(h.t), y: y(scoreOf(h.lo)) }));
+  const hiPts = dispBase.map((h) => ({ x: x(h.t), y: y(scoreOf(h.hi)) }));
+  const cfPts = dispCf.map((h) => ({ x: x(h.t), y: y(scoreOf(h.p)) }));
   // Act 3 'redraw': the effective curve sinks toward the mitigated trajectory —
   // the displayed primary rides the cf track; the untreated base stays as a ghost.
   const effTrack: HazardPoint[] = density === 'redraw' ? dispCf : dispBase;
-  const effPts = effTrack.map((h) => ({ x: x(h.t), y: y(h.p) }));
-  const effLo = effTrack.map((h) => ({ x: x(h.t), y: y(h.lo) }));
-  const effHi = effTrack.map((h) => ({ x: x(h.t), y: y(h.hi) }));
+  const effPts = effTrack.map((h) => ({ x: x(h.t), y: y(scoreOf(h.p)) }));
+  const effLo = effTrack.map((h) => ({ x: x(h.t), y: y(scoreOf(h.lo)) }));
+  const effHi = effTrack.map((h) => ({ x: x(h.t), y: y(scoreOf(h.hi)) }));
 
   const xTicks = [0, 8, 24, 48, 72];
 
@@ -167,8 +164,10 @@ export default function HazardTrajectoryChart({ analysis, cf, density = 'full' }
   const dzX1 = x(24);
   const dzMid = (dzX0 + dzX1) / 2;
 
-  // Action threshold line
-  const atY = y(analysis.action_threshold);
+  // Action threshold line — the 8% action threshold anchors at exactly
+  // score 50/100, so the dashed vermilion rule runs across the exact center.
+  const actionScore = computeRiskScore100(analysis.action_threshold); // = 50
+  const atY = y(actionScore);
 
   // Peak danger-window dot (t ∈ {8, 24} — the worst point inside the band).
   // The pulse ring runs twice, then rests (L7); it stays only while the
@@ -219,9 +218,9 @@ export default function HazardTrajectoryChart({ analysis, cf, density = 'full' }
 
   // Tooltip clamped strictly inside the chart viewport.
   const TOOLTIP_W = 196;
-  const TOOLTIP_H = 66;
+  const TOOLTIP_H = 92;
   const hoveredX = hovered ? x(hovered.t) : 0;
-  const hoveredY = hovered ? y(hovered.p) : 0;
+  const hoveredY = hovered ? y(scoreOf(hovered.p)) : 0;
   const tooltipFlipLeft = hoveredX + TOOLTIP_W / 2 > W - R;
   const tooltipClampLeft = !tooltipFlipLeft && hoveredX < TOOLTIP_W / 2;
   const tooltipPinX = tooltipFlipLeft || tooltipClampLeft;
@@ -241,7 +240,7 @@ export default function HazardTrajectoryChart({ analysis, cf, density = 'full' }
         viewBox={`0 0 ${W} ${H}`}
         className="w-full h-auto"
         role="img"
-        aria-label={`Cumulative hypoglycemia hazard over 72 hours${staggered && cfActive ? ', mitigated trajectory' : ''}`}
+        aria-label={`Suraksha Risk Index trajectory over 72 hours${staggered && cfActive ? ', mitigated trajectory' : ''}`}
       >
         {/* Peak danger zone shading — the 8–24h band stays (§5.3). */}
         <rect x={dzX0} y={py1} width={dzX1 - dzX0} height={py0 - py1} fill={DANGER_TINT} />
@@ -249,10 +248,11 @@ export default function HazardTrajectoryChart({ analysis, cf, density = 'full' }
           8–24h
         </text>
 
-        {/* Action threshold — the one printed rule (position, not gridlines). */}
+        {/* Action threshold — the one printed rule: the 50 action line at the
+            exact center of the 0–100 index (8% = 50/100). */}
         <line x1={px0} y1={atY} x2={px1} y2={atY} stroke={DANGER} strokeWidth="1" strokeDasharray="4 4" opacity="0.75" />
         <text x={px1 - 2} y={atY - 5} textAnchor="end" fontSize="9" fill={DANGER} style={{ fontFamily: MONO }}>
-          {pct(analysis.action_threshold)}
+          {actionScore}
         </text>
 
         {staggered ? (
@@ -290,7 +290,7 @@ export default function HazardTrajectoryChart({ analysis, cf, density = 'full' }
                 fill={INK_60}
                 style={{ fontFamily: MONO }}
               >
-                {pct(h.p)}
+                {scoreOf(h.p)}
               </text>
             ))}
           </>
@@ -312,14 +312,14 @@ export default function HazardTrajectoryChart({ analysis, cf, density = 'full' }
   // ------------------------------ full (workstation) ------------------------------
   return (
     <Card className="h-full">
-      <CardHeader eyebrow="Stage 1 — Discrete-Time Hazard" title="72h Hypoglycemia Hazard" />
+      <CardHeader eyebrow="Stage 1 — Discrete-Time Hazard" title="72h Suraksha Risk Index" />
       <div className="px-5 py-4">
         <div className="relative">
           <svg
             viewBox={`0 0 ${W} ${H}`}
             className="w-full h-auto"
             role="img"
-            aria-label="Cumulative hypoglycemia hazard over 72 hours"
+            aria-label="Suraksha Risk Index trajectory over 72 hours"
             onMouseMove={onMove}
             onMouseLeave={() => setHoverIdx(null)}
           >
@@ -339,12 +339,12 @@ export default function HazardTrajectoryChart({ analysis, cf, density = 'full' }
               8–24h
             </text>
 
-            {/* Hairline gridlines + mono y labels */}
+            {/* Hairline gridlines + mono y labels — the crisp 0–100 index scale. */}
             {yTicks.map((v) => (
               <g key={v}>
                 <line x1={px0} y1={y(v)} x2={px1} y2={y(v)} stroke={HAIRLINE} strokeWidth="1" />
                 <text x={px0 - 6} y={y(v) + 3.5} textAnchor="end" fontSize="10" fill={INK_60} style={{ fontFamily: MONO }}>
-                  {pct(v)}
+                  {v}
                 </text>
               </g>
             ))}
@@ -362,10 +362,11 @@ export default function HazardTrajectoryChart({ analysis, cf, density = 'full' }
             {/* 90% conformal ribbon (base) */}
             <path d={ribbonPath(loPts, hiPts)} fill={INK} opacity="0.07" />
 
-            {/* Action threshold dashed line */}
+            {/* Action threshold dashed line — the 50 action line at the exact
+                center of the 0–100 index (8% = 50/100). */}
             <line x1={px0} y1={atY} x2={px1} y2={atY} stroke={DANGER} strokeWidth="1" strokeDasharray="5 4" />
             <text x={px1 - 2} y={atY - 5} textAnchor="end" fontSize="10" fontWeight="600" fill={DANGER} style={{ fontFamily: MONO }}>
-              Action threshold {pct(analysis.action_threshold)}
+              Action line {actionScore}
             </text>
 
             {/* Peak danger-window pulse ring — twice, then rests (L7) */}
@@ -387,7 +388,8 @@ export default function HazardTrajectoryChart({ analysis, cf, density = 'full' }
               <circle key={`bp-${i}`} cx={pt.x} cy={pt.y} r="2.25" fill={INK} stroke="#FFFFFF" strokeWidth="1" />
             ))}
 
-            {/* Direct tabular on-point labels (base) — 0h shifts right to avoid axis overlap */}
+            {/* Direct tabular on-point labels (base) — 0–100 index scores,
+                0h shifts right to avoid axis overlap */}
             {dispBase.map((h, i) => (
               <text
                 key={`bl-${i}`}
@@ -399,7 +401,7 @@ export default function HazardTrajectoryChart({ analysis, cf, density = 'full' }
                 fill={INK}
                 style={{ fontFamily: MONO }}
               >
-                {pct(h.p)}
+                {scoreOf(h.p)}
               </text>
             ))}
 
@@ -421,8 +423,9 @@ export default function HazardTrajectoryChart({ analysis, cf, density = 'full' }
                 {dispCf.map((h, i) => {
                   const baseH = dispBase[i];
                   if (!baseH || h.t === 0) return null; // 0h label collides with the 0% axis
-                  const delta = Math.round((h.p - baseH.p) * 100);
-                  const above = y(baseH.p) - y(h.p) >= 28;
+                  // Score-space delta — 76 → 39 reads as −37 pts on the index.
+                  const delta = scoreOf(h.p) - scoreOf(baseH.p);
+                  const above = y(scoreOf(baseH.p)) - y(scoreOf(h.p)) >= 28;
                   const ly = above ? cfPts[i].y - 9 : Math.min(cfPts[i].y + 16, py0 - 4);
                   return (
                     <text
@@ -456,8 +459,8 @@ export default function HazardTrajectoryChart({ analysis, cf, density = 'full' }
                   strokeDasharray="3 4"
                   opacity="0.7"
                 />
-                <circle cx={x(hovered.t)} cy={y(hovered.p)} r="4.25" fill="none" stroke={INK} strokeWidth="1.5" />
-                {hoveredCf && <circle cx={x(hoveredCf.t)} cy={y(hoveredCf.p)} r="4.25" fill="none" stroke={TEAL} strokeWidth="1.5" />}
+                <circle cx={x(hovered.t)} cy={y(scoreOf(hovered.p))} r="4.25" fill="none" stroke={INK} strokeWidth="1.5" />
+                {hoveredCf && <circle cx={x(hoveredCf.t)} cy={y(scoreOf(hoveredCf.p))} r="4.25" fill="none" stroke={TEAL} strokeWidth="1.5" />}
               </g>
             )}
           </svg>
@@ -482,27 +485,34 @@ export default function HazardTrajectoryChart({ analysis, cf, density = 'full' }
             >
               <div className="font-mono text-[11px] font-semibold text-ink">{hovered.t}h</div>
               <div className="mt-1.5 flex flex-col gap-0.5 text-[11px] leading-snug">
+                {/* BOTH scales (P0): the Risk Score leads, the calibrated 72h
+                    probability backs it — clinicians and statisticians each
+                    get the exact number they want. */}
                 <div className="flex items-center justify-between gap-2">
-                  <span className="text-ink-60">Baseline</span>
-                  <span className="font-mono font-semibold text-ink">{pct(hovered.p)}</span>
+                  <span className="text-ink-60">Risk Score</span>
+                  <span className="font-mono font-semibold text-ink">{scoreOf(hovered.p)} / 100</span>
                 </div>
                 <div className="flex items-center justify-between gap-2">
-                  <span className="text-ink-60">90% CI</span>
+                  <span className="text-ink-60">Calibrated</span>
+                  <span className="font-mono text-ink-60">{pct1(hovered.p)} 72h prob</span>
+                </div>
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-ink-60">90% CI (index)</span>
                   <span className="font-mono text-ink-60">
-                    {pct(hovered.lo)}–{pct(hovered.hi)}
+                    {scoreOf(hovered.lo)}–{scoreOf(hovered.hi)}
                   </span>
                 </div>
                 {hoveredCf && (
                   <>
                     <div className="flex items-center justify-between gap-2">
                       <span className="text-ink-60">Counterfactual</span>
-                      <span className="font-mono font-semibold text-teal">{pct(hoveredCf.p)}</span>
+                      <span className="font-mono font-semibold text-teal">{scoreOf(hoveredCf.p)} / 100</span>
                     </div>
                     <div className="flex items-center justify-between gap-2 border-t border-hairline pt-0.5">
                       <span className="text-ink-60">Δ</span>
                       <span className="font-mono font-semibold text-teal">
-                        {Math.round((hoveredCf.p - hovered.p) * 100) > 0 ? '+' : ''}
-                        {Math.round((hoveredCf.p - hovered.p) * 100)} pts
+                        {scoreOf(hoveredCf.p) - scoreOf(hovered.p) > 0 ? '+' : ''}
+                        {scoreOf(hoveredCf.p) - scoreOf(hovered.p)} pts
                       </span>
                     </div>
                   </>
@@ -516,7 +526,7 @@ export default function HazardTrajectoryChart({ analysis, cf, density = 'full' }
         <div className="mt-2 flex flex-wrap items-center gap-x-5 gap-y-1.5 text-[11px] font-medium text-ink-60">
           <span className="inline-flex items-center gap-1.5">
             <span className="h-2.5 w-2.5 rounded-[2px] bg-ink" aria-hidden />
-            Base risk
+            Base risk index
           </span>
           {cf && (
             <span className="inline-flex items-center gap-1.5">
@@ -529,7 +539,7 @@ export default function HazardTrajectoryChart({ analysis, cf, density = 'full' }
             Peak danger zone
           </span>
           <span className="ml-auto hidden text-[10.5px] text-ink-60 sm:block">
-            Hover any point for detail
+            0–100 index · 50 action line · hover any point for detail
           </span>
         </div>
       </div>

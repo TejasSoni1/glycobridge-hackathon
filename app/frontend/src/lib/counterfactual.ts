@@ -114,17 +114,15 @@ export const LEVER_LOGIT = {
   perUnitGlargine: 0.032,
 };
 
-/** Approximate marginal cost (percentage points) of each lever, evaluated at
- *  the calibrated Gupta base 15.3% — exported for Act 3's per-row point costs.
- *  Display-only readings; the authoritative re-score is computeCounterfactual's
- *  logit shift. True marginals: 2.42 · 2.97 · 9.63 · 3.50 · 0.41 pts. */
-export const LEVER_PTS = {
-  metformin: 2.4,
-  empagliflozin: 3.0,
-  sulfonylurea: 9.6,
-  poct: 3.5,
-  perUnitGlargine: 0.4,
-};
+/** Marginal cost of each lever in 0–100 Suraksha Risk Index points, computed
+ *  per case by Act 3 through computeCounterfactual (see leverScoreDelta in
+ *  Act3OrderComposer): the per-row point costs are the TRUE score-space
+ *  marginals of engaging exactly one lever at the case's own calibrated base,
+ *  so the order rows read in the same units as the hero morph (Gupta
+ *  76 → 39 = −37 pts). Score deltas are non-linear in probability (levers
+ *  add in logit space), so the joint hero delta can be steeper than the sum
+ *  of the per-row marginals — that non-linearity is honest and expected.
+ *  The authoritative re-score remains computeCounterfactual's logit shift. */
 
 /** Time shape of the reduction: insulin/SU effects crest in the 8–24h window.
  *  Re-normalized so the 72h endpoint carries the FULL shift (w = 1.0) and the

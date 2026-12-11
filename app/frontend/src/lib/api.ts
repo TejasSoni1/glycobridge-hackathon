@@ -44,6 +44,7 @@ import type {
   VoiceCommandResult,
 } from '../types';
 import { localRerankDrivers, localVoiceResult } from './voice';
+import { computeRiskScore100, riskTierFor } from './counterfactual';
 
 // Rebrand-safe storage: the Suraksha key wins; the legacy GlycoBridge key is
 // still honored so existing judge-side overrides keep working (P2 migration).
@@ -217,22 +218,21 @@ function filterWardFloor(floor: WardFloorResponse, ward: Exclude<WardId, 'all'>)
 }
 
 /** Offline SMS fallback — compose the caregiver nudge locally and stamp it
- *  `simulated` so the UI can honestly show nothing was actually sent. */
+ *  `simulated` so the UI can honestly show nothing was actually sent.
+ *  Byte-identical to the SmsAlertModal preview (buildSmsPreview) for the
+ *  same bed: the 0–100 Suraksha Risk Index leads, the calibrated 72h
+ *  probability backs it, and the risk-stratified cadence closes (never a
+ *  bare `22% chance`). */
 function simulateSmsAlert(req: SmsAlertRequest): SmsAlertResult {
   const who = req.patient_label ?? req.bed_id ?? 'patient';
-  const where = [req.room, req.ward].filter(Boolean).join(' · ');
-  const pct = Math.round(req.probability_72h * 100);
-  const body = [
-    `Suraksha Care Alert — ${who}${where ? ` (${where})` : ''}.`,
-    `The care team estimates a ${pct}% chance of low blood sugar within the next 72 hours.`,
-    req.poc_interval
-      ? `Check finger-prick glucose ${req.poc_interval.replace(/^q/, 'every ')}.`
-      : 'Check finger-prick glucose as the care team advises.',
-    req.custom_note ? `Note: ${req.custom_note}` : '',
-    'If a reading is below 4.0 mmol/L, give 15 g of fast sugar and recheck in 15 minutes.',
-  ]
-    .filter(Boolean)
-    .join(' ');
+  const score = computeRiskScore100(req.probability_72h);
+  const tier = riskTierFor(req.probability_72h).toUpperCase();
+  const body =
+    `[SURAKSHA ${tier}] Ward ${req.ward} Rm ${req.bed_id} (${who}): ` +
+    `Risk Score ${score}/100 (${(req.probability_72h * 100).toFixed(1)}% 72h prob) ` +
+    `| Cadence: ${req.poc_interval}.` +
+    (req.custom_note ? ` Note: ${req.custom_note}.` : '') +
+    ' Review basal insulin & hold sick-day agents in Suraksha.';
   return {
     status: 'simulated',
     provider: 'simulated',

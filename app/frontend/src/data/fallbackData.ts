@@ -17,7 +17,7 @@ import type {
   ReasoningAudit,
   Transcript,
 } from '../types';
-import { computeMonitoringCadence } from '../lib/counterfactual';
+import { computeMonitoringCadence, computeRiskScore100 } from '../lib/counterfactual';
 
 export const fallbackHealth: HealthInfo = {
   status: 'ok',
@@ -156,7 +156,10 @@ const guptaAnalysis: Analysis = {
     { feature: 'Relative hypoglycemia (SHR)', value_si: '0.53', unit: '', cohort_ref: 'cohort IQR 0.85–1.12', contribution: 0.57, modifiable: false },
     { feature: 'Poor oral intake', value_si: 'present', unit: 'flag', cohort_ref: 'NPO/poor-PO order', contribution: 0.54, modifiable: false },
     { feature: 'Basal insulin × CKD', value_si: '16', unit: 'U', cohort_ref: 'cohort median 0', contribution: 0.49, modifiable: true, lever: 'glargine_units' },
-    { feature: 'Linagliptin (DPP-4i)', value_si: '5', unit: 'mg', cohort_ref: 'low-risk agent', contribution: -0.12, modifiable: true, lever: 'hold_empagliflozin' },
+    // Genuine +risk driver (P0 ranking fix): ADHF severity from her own labs —
+    // the top-6 pool must read as real +risk clinical drivers, with the
+    // low-risk DPP-4i no longer displacing a red row for a critical patient.
+    { feature: 'Acute heart failure (NT-proBNP)', value_si: '8420', unit: 'ng/L', cohort_ref: 'cohort p95 3200', contribution: 0.33, modifiable: false },
   ],
   guardrails: [
     { severity: 'critical', code: 'HOLD_METFORMIN', title: 'Metformin × eGFR < 30', rationale: 'eGFR 19 + AKI — lactic acidosis risk.' },
@@ -803,7 +806,7 @@ export function fallbackClinicalAnswer(question: string, caseId: string): Clinic
 
   if (q.includes('24') || q.includes('next day') || q.includes('risk')) {
     return {
-      answer: `The Stage 1 model estimates a ${Math.round(a.probability_72h * 100)}% probability of hypoglycemia within 72h (90% conformal interval ${Math.round(a.conformal_interval_90[0] * 100)}–${Math.round(a.conformal_interval_90[1] * 100)}%), with the hazard peaking in the ${a.peak_risk_window} window — ${a.probability_72h >= a.action_threshold ? 'above the 8% action threshold and ' : 'below the 8% action threshold, and '}${(a.probability_72h / a.gim_median).toFixed(1)}x the 2.5% GIM inpatient median (${a.cohort_percentile}th cohort percentile). The dominant drivers are ${a.drivers
+      answer: `The Stage 1 model places this patient at Risk Score ${computeRiskScore100(a.probability_72h)}/100 on the Suraksha Risk Index — a ${Math.round(a.probability_72h * 100)}% calibrated probability of hypoglycemia within 72h (90% conformal interval ${Math.round(a.conformal_interval_90[0] * 100)}–${Math.round(a.conformal_interval_90[1] * 100)}%), with the hazard peaking in the ${a.peak_risk_window} window — ${a.probability_72h >= a.action_threshold ? 'above the 8% action threshold (score 50) and ' : 'below the 8% action threshold (score 50), and '}${(a.probability_72h / a.gim_median).toFixed(1)}x the 2.5% GIM inpatient median (${a.cohort_percentile}th cohort percentile). The dominant drivers are ${a.drivers
         .filter((d) => d.contribution > 0)
         .slice(0, 3)
         .map((d) => `${d.feature} ${d.value_si}${d.unit ? ' ' + d.unit : ''}`)
@@ -827,7 +830,7 @@ export function fallbackClinicalAnswer(question: string, caseId: string): Clinic
     };
   }
   return {
-    answer: `For this admission, the model places 72h hypoglycemia probability at ${Math.round(a.probability_72h * 100)}% (${a.peak_risk_window} peak window) driven primarily by ${a.drivers[0].feature.toLowerCase()}. The guideline-grounded plan is: apply the sick-day holds listed under Deterministic Rules, start q4h POCT glucose, and reduce basal insulin where applicable [1][2]. The full dual-guideline synthesis (Diabetes Canada + RSSDI) appears in the Clinical Plan card.`,
+    answer: `For this admission, the model places this patient at Risk Score ${computeRiskScore100(a.probability_72h)}/100 — a ${Math.round(a.probability_72h * 100)}% calibrated 72h hypoglycemia probability (${a.peak_risk_window} peak window) driven primarily by ${a.drivers[0].feature.toLowerCase()}. The guideline-grounded plan is: apply the sick-day holds listed under Deterministic Rules, start q4h POCT glucose, and reduce basal insulin where applicable [1][2]. The full dual-guideline synthesis (Diabetes Canada + RSSDI) appears in the Clinical Plan card.`,
     citations: a.citations.slice(0, 2),
   };
 }

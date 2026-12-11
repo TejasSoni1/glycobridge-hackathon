@@ -7,8 +7,9 @@ import type { BedView } from './WardFloorPlan';
 // ---------------------------------------------------------------------------
 // SmsAlertModal — the physician pager. Pages the on-call physician for any
 // Critical/Severe bed (or whatever bed opened it), shows the live delivery
-// provider (TWILIO LIVE / NTFY PUSH / TEXTBELT LIVE / DEMO SIMULATED), an
-// iOS-style preview of the message body, and the recent-alert history from
+// provider (TWILIO LIVE / NTFY PUSH / TEXTBELT LIVE / DEMO SIMULATED — or the
+// honest vermilion FAILED pill with the carrier error when a live send fails),
+// an iOS-style preview of the message body, and the recent-alert history from
 // api.smsHistory(). Patients are synthetic — zero PHI.
 //
 // This module also owns the SMS primitives reused by BedFlyoutPanel's inline
@@ -49,16 +50,12 @@ export type SmsProvider = SmsAlertResult['provider']; // 'twilio' | 'ntfy' | 'te
  * `simulateSmsAlert` template in lib/api.ts) byte-for-byte, so in Demo
  * Snapshot mode what you preview is exactly what "sends". Live, the backend
  * composes the final body; after a send the exact `result.body` is shown.
+ * The 0–100 Suraksha Risk Index is the headline; the calibrated 72h
+ * probability rides along as its statistical backing (never a bare `15%`).
  */
 export function buildSmsPreview(view: BedView): string {
   const who = view.name !== 'Unassigned' ? `${view.name}${view.ageSex ? ` · ${view.ageSex}` : ''}` : view.code;
-  const pct = Math.round(view.p01 * 100);
-  return [
-    `Suraksha Care Alert — ${who} (${view.room} · ${view.ward}).`,
-    `The care team estimates a ${pct}% chance of low blood sugar within the next 72 hours.`,
-    view.poc ? `Check finger-prick glucose ${view.poc.replace(/^q/i, 'every ')}.` : 'Check finger-prick glucose as the care team advises.',
-    'If a reading is below 4.0 mmol/L, give 15 g of fast sugar and recheck in 15 minutes.',
-  ].join(' ');
+  return `[SURAKSHA ${view.tier.toUpperCase()}] Ward ${view.ward} Rm ${view.code} (${who}): Risk Score ${view.score}/100 (${(view.p01 * 100).toFixed(1)}% 72h prob) | Cadence: ${view.poc}. Review basal insulin & hold sick-day agents in Suraksha.`;
 }
 
 // --------------------------- API seam --------------------------------------
@@ -207,7 +204,7 @@ export default function SmsAlertModal({ open, onClose, initialBed, criticalBeds,
     () =>
       (Array.isArray(criticalBeds) ? criticalBeds : [])
         .map((bed) => ({ bed, view: bedView(bed) }))
-        .sort((a, b) => b.view.pct - a.view.pct),
+        .sort((a, b) => b.view.score - a.view.score),
     [criticalBeds],
   );
 
@@ -334,8 +331,15 @@ export default function SmsAlertModal({ open, onClose, initialBed, criticalBeds,
                     <span className="h-2 w-2 shrink-0 rounded-full" style={{ background: style.dot }} aria-hidden />
                     <span className="font-mono text-[11.5px] font-semibold uppercase tracking-wide text-ink">{view.code}</span>
                     <span className="min-w-0 flex-1 truncate text-[12px] text-ink-60">{view.name}</span>
-                    <span className="font-mono text-[12px] font-semibold tabular-nums" style={{ color: style.stroke }}>
-                      {view.pct}%
+                    {/* Score-first (P0): the 0–100 index leads, the calibrated
+                        probability backs it in the native tooltip. */}
+                    <span
+                      className="font-mono text-[12px] font-semibold tabular-nums"
+                      style={{ color: style.stroke }}
+                      title={`Score ${view.score}/100 · ${view.pct.toFixed(1)}% calibrated 72h prob`}
+                    >
+                      {view.score}
+                      <span className="text-[10px] font-medium text-ink-60">/100</span>
                     </span>
                   </button>
                 );

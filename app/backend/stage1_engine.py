@@ -782,6 +782,31 @@ for _src, _name in (("glur", "serum glucose"), ("glpoc", "POC glucose"), ("gluc_
 # GlucoGuard med flags are the bedside-modifiable ones.
 _GG_MODIFIABLE_FEATURES = {"home_metformin", "home_sglt2i", "home_sulfonylurea", "insulin_glargine_units"}
 
+# Observational med classes whose NEGATIVE (protective) log-odds are cohort
+# artifacts, not bedside guidance: "on metformin/SGLT2i/DPP4i/GLP-1/TZD/acarbose
+# correlates with fewer hypoglycemia events in stable outpatients" must never be
+# displayed as "lowers risk" on an acute sick-day inpatient. Any of these
+# features with log_odds < 0 is filtered from the driver card entirely.
+_GG_OBSERVATIONAL_MED_FEATURES = frozenset({
+    "med_metformin", "med_sglt2", "med_dpp4", "med_glp1", "med_tzd", "med_acarbose",
+})
+
+
+def _sorted_positives_first(items: list[DriverItem]) -> list[DriverItem]:
+    """Risk-raising drivers first, protective ones strictly after, magnitude-desc.
+
+    A protective (green, -risk) factor must never outrank a risk-raising (red,
+    +risk) factor on a driver card: on a critical patient the top slots are for
+    what is pushing the risk up. Within each group drivers keep their
+    magnitude-descending order, so this also guarantees the high-band rule
+    (probability_72h >= 0.08): whenever 6+ positive drivers exist, the top 6
+    slots contain positive drivers only.
+    """
+
+    positives = sorted((d for d in items if d.shap > 0), key=lambda d: -abs(d.shap))
+    others = sorted((d for d in items if d.shap <= 0), key=lambda d: -abs(d.shap))
+    return positives + others
+
 
 def _glucoguard_driver_items(
     features: PatientFeatures,
@@ -793,11 +818,15 @@ def _glucoguard_driver_items(
 
     The GlucoGuard scorer reports approximate per-feature log-odds (Saabas
     paths for XGBoost, coef x z for LR, Platt-scaled then averaged). Drivers
-    from unmeasured inputs (``missing: true``) are dropped per its docs, then
-    the bedside-modifiable clinical interactions are appended - their log-odds
-    equal the counterfactual lever reductions, so the driver card and the
-    what-if panel can never disagree - and the merged list is sorted by
-    absolute contribution and capped at ``top_n``.
+    from unmeasured inputs (``missing: true``) are dropped per its docs, and
+    so are negative log-odds on observational med flags
+    (:data:`_GG_OBSERVATIONAL_MED_FEATURES`) - "on SGLT2i lowers risk" is a
+    cohort artifact that must never reach an acute sick-day driver card. The
+    bedside-modifiable clinical interactions are then appended - their
+    log-odds equal the counterfactual lever reductions, so the driver card and
+    the what-if panel can never disagree - and the merged list is ordered
+    positives-first (risk-raising drivers strictly ahead of protective ones,
+    magnitude-desc within each group) and capped at ``top_n``.
     """
 
     items: list[DriverItem] = []
@@ -806,6 +835,11 @@ def _glucoguard_driver_items(
         if driver.get("missing") or driver.get("value") is None:
             continue
         name = str(driver.get("feature", ""))
+        contribution = float(driver.get("log_odds") or 0.0)
+        # Never display a clinically misleading observational "on <med> lowers
+        # risk" attribution on an acute sick-day patient.
+        if name in _GG_OBSERVATIONAL_MED_FEATURES and contribution < 0:
+            continue
         field, reference = _GG_DRIVER_FIELD.get(name, (name, "Model feature"))
         # One slot per clinical concept: the 0-8h serum/POC/any glucose
         # summaries describe the same measurement family as the admission
@@ -819,7 +853,6 @@ def _glucoguard_driver_items(
         if dedupe_key in seen:
             continue
         seen.add(dedupe_key)
-        contribution = float(driver.get("log_odds") or 0.0)
         unit = str(driver.get("unit") or ("flag" if name.startswith("med_") else "count" if name.startswith("n_") else ""))
         items.append(DriverItem(
             feature=field,
@@ -836,8 +869,7 @@ def _glucoguard_driver_items(
     # interaction), so they are appended rather than deduplicated away; each
     # is generated at most once by its own activation rule.
     items.extend(_clinical_driver_items(features, ctx))
-    items.sort(key=lambda d: abs(d.shap), reverse=True)
-    return items[:top_n]
+    return _sorted_positives_first(items)[:top_n]
 
 
 # ---------------------------------------------------------------------------
@@ -1488,9 +1520,17 @@ _TERM_FEATURE_FIELD: dict[str, str] = {
 
 
 def _driver_items(contributions: dict[str, float], ctx: _Context, top_n: int = 6) -> list[DriverItem]:
-    """Top |logit| contributors rendered as SHAP-style driver cards."""
+    """Top |logit| contributors rendered as SHAP-style driver cards.
 
-    ranked = sorted(contributions.items(), key=lambda kv: abs(kv[1]), reverse=True)[:top_n]
+    Ordering is positives-first: every risk-raising term (contribution > 0)
+    precedes every protective one, each group magnitude-descending, so a
+    green -risk factor can never crowd out a red +risk factor on the card.
+    """
+
+    ranked = sorted(
+        contributions.items(),
+        key=lambda kv: (0 if kv[1] > 0 else 1, -abs(kv[1])),
+    )[:top_n]
     items: list[DriverItem] = []
     for name, contrib in ranked:
         _, label, unit, reference, modifiable = _TERM_SPEC[name]

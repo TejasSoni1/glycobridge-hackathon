@@ -10,7 +10,7 @@ import type {
   RiskTier,
   Severity,
 } from '../types';
-import { computeMonitoringCadence } from '../lib/counterfactual';
+import { computeMonitoringCadence, computeRiskScore100 } from '../lib/counterfactual';
 import { useAnimatedNumber } from '../lib/animate';
 import { Card, CardHeader, ErrorLine, SectionLabel, ShimmerLine, Spinner, SyntheticBadge, Pill } from './ui';
 import { EVIDENCE_IDLE_LINE } from '../data/actCopy';
@@ -107,7 +107,7 @@ export interface OrderRowProps {
   why: string;
   checked: boolean;
   onChange: (v: boolean) => void;
-  /** Lever point cost in pts (e.g. −3); omitted rows render no cost. */
+  /** Lever point cost in 0–100 Risk Index points (e.g. −8); omitted rows render no cost. */
   points?: number;
   disabled?: boolean;
   disabledReason?: string;
@@ -436,12 +436,12 @@ function EvidenceInspector({ citation }: { citation: Citation }) {
 
 // ---------------------------------------------------------------------------
 // ClinicalActionFlowchart — the scannable clinical decision flow: an intake
-// pill (72h risk, morphing to the effective probability when orders engage)
-// feeding animated suraksha-dash-flow connectors into a responsive 2×2 grid
-// of action nodes (hold · reduce · monitor · rescue). Nodes built from
-// analysis.action_flow, falling back to smart nodes derived from meds +
-// guardrails. Active levers glow teal with a checkmark; [n] pills open the
-// inline citation card below. Zero PHI.
+// pill (Score 76 → 39 with the calibrated probability morph in parentheses,
+// true 0–100 Suraksha Risk Index) feeding animated suraksha-dash-flow
+// connectors into a responsive 2×2 grid of action nodes (hold · reduce ·
+// monitor · rescue). Nodes built from analysis.action_flow, falling back to
+// smart nodes derived from meds + guardrails. Active levers glow teal with a
+// checkmark; [n] pills open the inline citation card below. Zero PHI.
 // ---------------------------------------------------------------------------
 
 const FLOW_TEAL = '#0F766E';
@@ -675,12 +675,15 @@ export function ClinicalActionFlowchart({
   );
   const sourceLabel = analysis.action_flow?.length ? 'stage 2 · action flow' : 'derived from stage 1 guardrails';
 
-  // Intake pill — the 72h risk morphing to the effective probability in teal
-  // as orders engage (300ms count, tabular-nums keeps digits steady).
+  // Intake pill — the TRUE 0–100 score morph: "Score 76 → 39 (15.3% →
+  // 6.2%)" as orders engage (300ms count, tabular-nums keeps digits steady).
+  // The calibrated probability rides along in parentheses as the score's
+  // transparent statistical backing.
   const base = analysis.probability_72h;
   const engaged = effectiveProbability != null && effectiveProbability < base - 0.005;
-  const shown = useAnimatedNumber((engaged ? (effectiveProbability as number) : base) * 100, 300);
-  const deltaPts = engaged ? Math.round(((effectiveProbability as number) - base) * 100) : null;
+  const baseScore = computeRiskScore100(base);
+  const effScore = computeRiskScore100(effectiveProbability ?? base);
+  const shown = useAnimatedNumber(engaged ? effScore : baseScore, 300);
 
   // Inline citation card.
   const [openCite, setOpenCite] = useState<number | null>(null);
@@ -721,24 +724,24 @@ export function ClinicalActionFlowchart({
       {/* Intake pill */}
       <div className="mt-2.5 flex justify-center">
         <div
-          className={`inline-flex items-center gap-2.5 rounded-full border px-4 py-1.5 transition-colors duration-300 ${
+          className={`inline-flex items-baseline gap-2 rounded-full border px-4 py-1.5 transition-colors duration-300 ${
             engaged ? 'border-teal-border bg-teal-tint' : 'border-hairline bg-canvas'
           }`}
         >
-          <span className="whisper">72h risk</span>
+          <span className="whisper">Score</span>
           <span
             className={`font-mono text-[16px] font-semibold tabular-nums transition-colors duration-300 ${
               engaged ? 'text-teal' : 'text-ink'
             }`}
           >
-            {shown.toFixed(1).replace(/\.0$/, '')}%
+            {engaged ? `${baseScore} → ` : ''}
+            {Math.round(shown)}
           </span>
-          {deltaPts != null && (
-            <span className="font-mono text-[11px] font-semibold text-teal tabular-nums">
-              {deltaPts > 0 ? '+' : '−'}
-              {Math.abs(deltaPts)} pts
-            </span>
-          )}
+          <span className="font-mono text-[10.5px] text-ink-60 tabular-nums">
+            {engaged
+              ? `(${(base * 100).toFixed(1)}% → ${((effectiveProbability as number) * 100).toFixed(1)}%)`
+              : `${(base * 100).toFixed(1)}%`}
+          </span>
         </div>
       </div>
 
@@ -1159,12 +1162,12 @@ export default function ClinicalPlanCard({
                 <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-1">
                   <span className="text-[11.5px] font-semibold text-teal">Conformal Interval Narrowing Preview</span>
                   <span className="font-mono text-[11px] text-ink-60">
-                    ±{baseHalf.toFixed(baseHalf < 5 ? 1 : 0)} pts
+                    ±{baseHalf.toFixed(baseHalf < 5 ? 1 : 0)}%
                     <span aria-hidden> → </span>
-                    <span className="font-semibold text-teal">±{previewHalf.toFixed(baseHalf < 5 ? 1 : 0)} pts</span>
+                    <span className="font-semibold text-teal">±{previewHalf.toFixed(baseHalf < 5 ? 1 : 0)}%</span>
                   </span>
                 </div>
-                <div className="relative mt-2 h-2 rounded-full border border-hairline bg-surface" role="img" aria-label={`Ninety percent conformal interval half-width ${previewHalf.toFixed(1)} points`}>
+                <div className="relative mt-2 h-2 rounded-full border border-hairline bg-surface" role="img" aria-label={`Ninety percent conformal interval half-width ${previewHalf.toFixed(1)} calibrated probability points`}>
                   <div
                     className="absolute inset-y-0 left-1/2 -translate-x-1/2 rounded-full border border-teal-border bg-teal transition-all duration-300 ease-out"
                     style={{ width: `${(previewHalf / baseHalf) * 100}%`, opacity: 0.5 }}
