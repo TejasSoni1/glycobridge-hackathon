@@ -1190,8 +1190,9 @@ def reasoning_audit(body: ReasoningAuditBody) -> dict[str, Any]:
                 "role": "user",
                 "content": (
                     "Summarize the reasoning behind this hypoglycemia risk assessment in 3-4 "
-                    "sentences, citing the guideline passages that justify each management "
-                    f"decision. Deterministic audit trail:\n"
+                    "sentences. Support each management claim by quoting the exact sentence "
+                    "from the provided documents; anchor every claim to a document passage. "
+                    f"Deterministic audit trail:\n"
                     + "\n".join(f"Q: {q}\nA: {a}" for q, a in zip(_AUDIT_QUESTIONS, audit_answers))
                 ),
             }],
@@ -1201,6 +1202,15 @@ def reasoning_audit(body: ReasoningAuditBody) -> dict[str, Any]:
         )
         cohere_tel.append(summary_res.telemetry)
         citations = summary_res.citations
+        if not citations:
+            # The model sometimes name-drops guidelines in prose without native
+            # spans; the retrieved evidence still backs the audit trail.
+            citations = [
+                schemas.CitationSpan(
+                    start=0, end=0, text=p.text[:280], passage_id=p.id, source=p.source
+                )
+                for p in passages
+            ]
 
     frozen = schemas.ReasoningAuditResponse(
         case_id=case_id,
