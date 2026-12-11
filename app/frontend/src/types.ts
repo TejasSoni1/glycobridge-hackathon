@@ -6,6 +6,8 @@
 // ---------------------------------------------------------------------------
 
 export type ApiMode = 'live' | 'demo';
+/** Provenance the backend reports for a served result. */
+export type BackendMode = 'live' | 'cached' | 'fallback';
 export type Severity = 'critical' | 'caution' | 'stable' | 'info';
 export type ViewMode = 'workstation' | 'discharge';
 export type AuditTab = 'thinking' | 'rerank' | 'parse' | 'voice' | 'note';
@@ -260,6 +262,7 @@ export interface VoiceCommandResult {
   actions: VoiceAction[]; // dispatched onto the live workstation
   models: string[]; // e.g. ["cohere-transcribe-03-2026", "command-a-plus-05-2026"]
   mode: ApiMode;
+  source?: BackendMode;
 }
 
 // ------------------- POST /api/rerank-drivers (Rerank v5.0) ------------------
@@ -276,6 +279,7 @@ export interface RerankResult {
   lens: RerankLens;
   order: RerankEntry[]; // drivers in new rank order
   model: string; // "rerank-v5.0-pro"
+  source?: BackendMode;
 }
 
 /** Right-column plan card tab — voice commands can auto-switch here. */

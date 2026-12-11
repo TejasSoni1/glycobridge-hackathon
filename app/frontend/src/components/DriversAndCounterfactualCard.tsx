@@ -142,6 +142,7 @@ export function DriverLens({ analysis, lens, onLensChange }: DriverLensProps) {
             {rerankLoading ? <Spinner className="text-teal" /> : null}
             {rerankLoading ? 'reranking…' : rerank?.model ?? 'rerank-v5.0-pro'}
             {rerank && rerank.mode === 'demo' && ' · demo snapshot'}
+            {rerank && rerank.mode === 'live' && ` · ${rerank.source ?? 'local'}`}
           </span>
         )}
       </div>

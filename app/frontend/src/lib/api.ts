@@ -19,6 +19,7 @@ import {
 import type {
   Analysis,
   ApiMode,
+  BackendMode,
   CaseSummary,
   ClinicalAnswer,
   Citation,
@@ -284,7 +285,7 @@ export const api = {
         '/api/voice-command',
         jsonInit(body),
         20000,
-      )) as VoiceCommandResult & { actions?: unknown; models_used?: unknown };
+      )) as Omit<VoiceCommandResult, 'mode'> & { actions?: unknown; models_used?: unknown; mode?: BackendMode };
       // Defensive normalize: translate the backend's {type, payload} plan
       // (and any flat legacy shape) into our exact VoiceAction union.
       const actions = normalizeVoiceActions(raw.actions);
@@ -300,6 +301,7 @@ export const api = {
         actions: routedLocally ? fallback().actions : actions,
         models,
         mode: routedLocally ? 'demo' : 'live',
+        source: routedLocally ? undefined : raw.mode,
       };
     };
     return withFallback(live, fallback);
@@ -337,11 +339,13 @@ export const api = {
       )) as {
         ordered_drivers?: { feature: string; rerank_score: number; clinical_rationale: string }[];
         model?: string;
+        mode?: BackendMode;
       };
       if (Array.isArray(raw.ordered_drivers) && raw.ordered_drivers.length > 0) {
         return {
           lens,
           model: raw.model || 'rerank-v5.0-pro',
+          source: raw.mode,
           order: raw.ordered_drivers.map((od) => ({
             feature: od.feature,
             relevance: od.rerank_score,

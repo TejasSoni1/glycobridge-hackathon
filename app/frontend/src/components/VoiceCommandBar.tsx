@@ -322,7 +322,7 @@ export default function VoiceCommandBar({
                     <span>{m}</span>
                   </span>
                 ))}
-                <span className="ml-auto normal-case tracking-normal">{result.mode === 'live' ? 'live' : 'demo snapshot'}</span>
+                <span className="ml-auto normal-case tracking-normal">{result.mode === 'live' ? result.source ?? 'live' : 'demo snapshot'}</span>
               </div>
             </div>
           ) : (
