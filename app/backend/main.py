@@ -2087,6 +2087,13 @@ _VOICE_LENS = {
 }
 
 
+_NUMBER_WORDS = {
+    "four": 4, "five": 5, "six": 6, "seven": 7, "eight": 8, "nine": 9, "ten": 10,
+    "eleven": 11, "twelve": 12, "thirteen": 13, "fourteen": 14, "fifteen": 15,
+    "sixteen": 16, "seventeen": 17, "eighteen": 18, "nineteen": 19, "twenty": 20,
+}
+
+
 def _regex_fallback_plan(transcript: str, case_id: str | None) -> tuple[str, list[dict[str, Any]]]:
     """Deterministic offline intent router: keyword rules -> exact action union.
 
@@ -2118,11 +2125,13 @@ def _regex_fallback_plan(transcript: str, case_id: str | None) -> tuple[str, lis
             iv["hold_sulfonylurea"] = True
         if re.search(r"q4h|q 4 h|every (?:4|four) hours|4 hourly|point of care|poct", t):
             iv["q4h_poct_monitoring"] = True
-        m = re.search(r"(?:glargine|lantus|basal insulin)[^.]{0,60}?\b(?:to|=|at)\s*(\d{1,3})\s*units?", t) or re.search(
-            r"reduce (?:glargine|basal insulin) to\s*(\d{1,3})\b", t
-        )
+        dose = rf"(\d{{1,3}}|{'|'.join(sorted(_NUMBER_WORDS, key=len, reverse=True))})"
+        m = re.search(
+            rf"(?:glargine|lantus|basal insulin)[^.]{{0,60}}?\b(?:to|=|at)\s*{dose}\s*(?:units?\b|u\b)", t
+        ) or re.search(rf"\b(?:reduce|cut|lower|decrease)\b[^.]{{0,30}}?(?:glargine|lantus|basal insulin) to\s*{dose}\b", t)
         if m:
-            iv["glargine_units"] = int(m.group(1))
+            raw = m.group(1)
+            iv["glargine_units"] = int(raw) if raw.isdigit() else _NUMBER_WORDS[raw]
         if iv:
             _act("set_interventions", **iv)
 

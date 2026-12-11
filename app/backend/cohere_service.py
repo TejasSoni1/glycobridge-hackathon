@@ -780,7 +780,13 @@ class CohereService:
 
         model, purpose = COHERE_CHAT_MODEL, "voice-intent-route"
         started = time.perf_counter()
-        params = {"transcript": transcript, "case_id": case_id}
+        # Prompt/schema fingerprint in the key: a router change must never
+        # keep serving plans cached under the old prompt.
+        router_version = hashlib.sha256(
+            (self.VOICE_INTENT_SYSTEM
+             + json.dumps(schemas.VoiceIntentPlan.model_json_schema(), sort_keys=True)).encode("utf-8")
+        ).hexdigest()[:12]
+        params = {"transcript": transcript, "case_id": case_id, "router_version": router_version}
         key = self.cache.make_key(model, purpose, params)
 
         if not force_refresh:
