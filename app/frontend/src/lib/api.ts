@@ -243,15 +243,10 @@ export const api = {
   translateDischarge(caseId: string, language: DischargeLanguage): Promise<ApiResult<DischargeContent>> {
     const fallback = () =>
       fallbackDischarge[normalizeCaseId(caseId)]?.[language] ?? fallbackDischarge[normalizeCaseId(caseId)]?.en ?? fallbackDischarge.gupta.en!;
-    const live = async () => {
-      const a = fallbackAnalyses[normalizeCaseId(caseId)] ?? fallbackAnalyses.gupta;
-      const data = (await tryJson(
-        '/api/translate-discharge',
-        jsonInit({ case_id: caseId, features: a, assessment_summary: a.assessment_summary, target_language: language }),
-        20000,
-      )) as DischargeContent;
-      return data;
-    };
+    // The backend builds the card and its plain summary from the case's own
+    // features; sending snapshot features here would narrate the wrong patient.
+    const live = async () =>
+      (await tryJson('/api/translate-discharge', jsonInit({ case_id: caseId, target_language: language }), 20000)) as DischargeContent;
     return withFallback(live, fallback);
   },
 

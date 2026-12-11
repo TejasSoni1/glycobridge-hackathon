@@ -55,7 +55,7 @@ from app.backend.cohere_service import (
     COHERE_RERANK_MODEL,
     get_cohere_service,
 )
-from app.backend import guidelines_rag
+from app.backend import discharge_i18n, guidelines_rag
 from app.backend.schemas import (
     AnalyzeNoteRequest,
     Interventions,
@@ -1634,75 +1634,20 @@ def _plain_summary_from_stage1(
     )
 
 
-def _discharge_card_en(
-    features: PatientFeatures, stage1: schemas.Stage1Prediction,
-) -> tuple[dict[str, Any], list[str]]:
-    """Structured English card + flat text lines for translation."""
-
-    paused: list[dict[str, str]] = []
-    if features.home_metformin and features.egfr_ml_min < 30:
-        paused.append({"med": "Metformin", "instruction": "Paused while your kidneys are unwell. Do not restart until your doctor says so."})
-    if features.home_sglt2i and features.poor_po_intake:
-        paused.append({"med": "Empagliflozin", "instruction": "Paused while you are not eating or drinking normally."})
-    if features.home_sulfonylurea:
-        paused.append({"med": "Glimepiride (sulfonylurea)", "instruction": "Paused: it can drop your sugar dangerously low while you are unwell."})
-    if features.insulin_glargine_units > 0 and features.poor_po_intake:
-        paused.append({"med": "Insulin glargine", "instruction": "Dose reduced while you eat less than usual; your team will tell you the new dose."})
-    warnings = [
-        "Feeling shaky, sweaty, confused, dizzy or very hungry",
-        "A finger-prick sugar under 4.0 mmol/L (70 mg/dL)",
-        "Vomiting or unable to keep fluids down for more than half a day",
-    ]
-    if features.home_sglt2i:
-        warnings.append("Stomach pain, fast breathing or feeling very unwell while on empagliflozin (tell staff immediately)")
-    warnings.append("SEVERE: unable to swallow or unresponsive - this is an emergency, call for help at once")
-    when_to_seek_help = (
-        "Treat a glucose below 4.0 mmol/L right away with 15 g of fast-acting carbohydrate "
-        "(juice or glucose tablets), then recheck your sugar in 15 minutes and repeat once if "
-        "it is still below 4.0 mmol/L. Call your care team for help if you have 2 episodes in "
-        "one day, cannot keep fluids down, or feel confused or very unwell."
-    )
-    rescue = [
-        {"item": "Glucose tablets", "amount": "15 g (about 3 tablets)"},
-        {"item": "Fruit juice", "amount": "120 mL (half a cup)"},
-        {"item": "Sugar in water", "amount": "3 teaspoons in a glass"},
-    ]
-    emergency = (
-        "Call 911 (Canada) or 108 (India) if you are confused, cannot swallow, or faint."
-    )
-    card = {
-        "language": "en",
-        "language_name": "English",
-        "title": "Your Diabetes Discharge Card",
-        "patient_line": f"Prepared for {features.patient_id} (synthetic teaching case).",
-        "paused_meds_heading": "Medications Paused in Hospital",
-        "paused_meds": paused,
-        "warning_heading": "Warning signs of low blood sugar (below 4.0 mmol/L)",
-        "warning_items": warnings,
-        "emergency_line": emergency,
-        "when_to_seek_help": when_to_seek_help,
-        "rescue_heading": "15 g fast-carb rescue — take ONE of these now",
-        "rescue_note": "Take ONE of the fast-sugar options below, then recheck your sugar after 15 minutes. Repeat once if it is still under 4.0 mmol/L.",
-        "rescue_items": rescue,
-        "recheck_line": "Check your sugar before breakfast and before bed until your follow-up visit.",
-        "footer_note": "This card is teaching material for the GlycoBridge demo - not a substitute for medical advice.",
-    }
-    lines = [card["title"], card["patient_line"], card["paused_meds_heading"],
-             card["warning_heading"], *warnings,
-             when_to_seek_help, emergency, card["rescue_heading"], card["rescue_note"]]
-    lines += [f"{r['item']}: {r['amount']}" for r in rescue]
-    lines += [card["recheck_line"], card["footer_note"]]
-    lines += [f"{p['med']}: {p['instruction']}" for p in paused]
-    return card, lines
-
-
-_GENERIC_WARNING_SIGNS = [
-    "Feeling shaky, sweaty, confused, dizzy or very hungry",
-    "A finger-prick sugar under 4.0 mmol/L (70 mg/dL)",
-    "Vomiting or unable to keep fluids down for more than half a day",
-    "SEVERE: unable to swallow or unresponsive - this is an emergency, call for help at once",
-]
-_GENERIC_WHEN_TO_SEEK_HELP = (
+_EN_WARNINGS: dict[str, str] = {
+    "symptoms": "Feeling shaky, sweaty, confused, dizzy or very hungry",
+    "fingerprick": "A finger-prick sugar under 4.0 mmol/L (70 mg/dL)",
+    "vomiting": "Vomiting or unable to keep fluids down for more than half a day",
+    "sglt2i": "Stomach pain, fast breathing or feeling very unwell while on empagliflozin (tell staff immediately)",
+    "severe": "SEVERE: unable to swallow or unresponsive - this is an emergency, call for help at once",
+}
+_EN_MEDS: dict[str, tuple[str, str]] = {
+    "metformin": ("Metformin", "Paused while your kidneys are unwell. Do not restart until your doctor says so."),
+    "empagliflozin": ("Empagliflozin", "Paused while you are not eating or drinking normally."),
+    "sulfonylurea": ("Glimepiride (sulfonylurea)", "Paused: it can drop your sugar dangerously low while you are unwell."),
+    "glargine": ("Insulin glargine", "Dose reduced while you eat less than usual; your team will tell you the new dose."),
+}
+_WHEN_TO_SEEK_HELP_EN = (
     "Treat a glucose below 4.0 mmol/L right away with 15 g of fast-acting carbohydrate "
     "(juice or glucose tablets), then recheck your sugar in 15 minutes and repeat once if "
     "it is still below 4.0 mmol/L. Call your care team for help if you have 2 episodes in "
@@ -1710,20 +1655,22 @@ _GENERIC_WHEN_TO_SEEK_HELP = (
 )
 
 
-def _generic_discharge_card(case_id: str) -> tuple[dict[str, Any], list[str]]:
-    """Card for a text-only discharge request (no case features available)."""
+def _discharge_card_en(
+    case_id: str, med_keys: list[str], warning_keys: list[str],
+) -> dict[str, Any]:
+    """Structured English card; keys index the pre-localized scaffold."""
 
-    card = {
+    return {
         "language": "en",
         "language_name": "English",
         "title": "Your Diabetes Discharge Card",
-        "patient_line": f"Prepared for {case_id} (synthetic teaching case).",
+        "patient_line": f"Prepared for {discharge_i18n.patient_name(case_id)} (synthetic teaching case).",
         "paused_meds_heading": "Medications Paused in Hospital",
-        "paused_meds": [],
+        "paused_meds": [{"med": _EN_MEDS[k][0], "instruction": _EN_MEDS[k][1]} for k in med_keys],
         "warning_heading": "Warning signs of low blood sugar (below 4.0 mmol/L)",
-        "warning_items": list(_GENERIC_WARNING_SIGNS),
+        "warning_items": [_EN_WARNINGS[k] for k in warning_keys],
         "emergency_line": "Call 911 (Canada) or 108 (India) if you are confused, cannot swallow, or faint.",
-        "when_to_seek_help": _GENERIC_WHEN_TO_SEEK_HELP,
+        "when_to_seek_help": _WHEN_TO_SEEK_HELP_EN,
         "rescue_heading": "15 g fast-carb rescue — take ONE of these now",
         "rescue_note": "Take ONE of the fast-sugar options below, then recheck your sugar after 15 minutes. Repeat once if it is still under 4.0 mmol/L.",
         "rescue_items": [
@@ -1734,10 +1681,69 @@ def _generic_discharge_card(case_id: str) -> tuple[dict[str, Any], list[str]]:
         "recheck_line": "Check your sugar before breakfast and before bed until your follow-up visit.",
         "footer_note": "This card is teaching material for the GlycoBridge demo - not a substitute for medical advice.",
     }
-    lines = [card["title"], card["patient_line"], card["warning_heading"],
-             *card["warning_items"], card["when_to_seek_help"], card["emergency_line"],
-             card["rescue_heading"], card["rescue_note"], card["recheck_line"], card["footer_note"]]
-    return card, lines
+
+
+def _card_keys(features: PatientFeatures | None) -> tuple[list[str], list[str]]:
+    """(paused-med keys, warning keys) for a case; generic card when no features."""
+
+    if features is None:
+        return [], ["symptoms", "fingerprick", "vomiting", "severe"]
+    meds: list[str] = []
+    if features.home_metformin and features.egfr_ml_min < 30:
+        meds.append("metformin")
+    if features.home_sglt2i and features.poor_po_intake:
+        meds.append("empagliflozin")
+    if features.home_sulfonylurea:
+        meds.append("sulfonylurea")
+    if features.insulin_glargine_units > 0 and features.poor_po_intake:
+        meds.append("glargine")
+    warnings = ["symptoms", "fingerprick", "vomiting"]
+    if features.home_sglt2i:
+        warnings.append("sglt2i")
+    warnings.append("severe")
+    return meds, warnings
+
+
+def _localize_card(
+    card: dict[str, Any], med_keys: list[str], warning_keys: list[str], lang: str, case_id: str,
+) -> None:
+    t = discharge_i18n.CARD_I18N[lang]
+    card.update(_CARD_HEADING_TRANSLATIONS[lang])
+    card["language"] = lang
+    card["language_name"] = _LANGUAGE_NAMES[lang]
+    card["title"] = t["title"]
+    card["patient_line"] = t["patient_line"].format(name=discharge_i18n.patient_name(case_id, lang))
+    card["paused_meds"] = [{"med": t["meds"][k][0], "instruction": t["meds"][k][1]} for k in med_keys]
+    card["warning_items"] = [t["warnings"][k] for k in warning_keys]
+    for field in ("when_to_seek_help", "emergency_line", "rescue_note", "recheck_line", "footer_note"):
+        card[field] = t[field]
+    card["rescue_items"] = [{"item": item, "amount": amount} for item, amount in t["rescue_items"]]
+
+
+def _card_lines(card: dict[str, Any]) -> list[str]:
+    lines = [card["title"], card["patient_line"], card["paused_meds_heading"]]
+    lines += [f"{p['med']}: {p['instruction']}" for p in card["paused_meds"]]
+    lines += [card["warning_heading"], *card["warning_items"], card["when_to_seek_help"],
+              card["emergency_line"], card["rescue_heading"], card["rescue_note"]]
+    lines += [f"{r['item']}: {r['amount']}" for r in card["rescue_items"]]
+    lines += [card["recheck_line"], card["footer_note"]]
+    return lines
+
+
+_NUMBERED_LINE = re.compile(r"^\s*(\d+)\s*[.)]\s*(.+?)\s*$")
+
+
+def _parse_numbered(text: str, n: int) -> list[str] | None:
+    """Lines '1. …' … 'n. …' back into a list; None unless every item is present."""
+
+    found: dict[int, str] = {}
+    for line in text.splitlines():
+        m = _NUMBERED_LINE.match(line)
+        if m and 1 <= int(m.group(1)) <= n:
+            found.setdefault(int(m.group(1)), m.group(2))
+    if len(found) != n:
+        return None
+    return [found[i] for i in range(1, n + 1)]
 
 
 @app.post("/api/translate-discharge")
@@ -1756,25 +1762,32 @@ def translate_discharge(body: TranslateDischargeBody) -> dict[str, Any]:
     case_id = resolved_id or (features.patient_id if features is not None else "custom")
     if features is not None:
         stage1 = _stage1_predict(features, case_id)
-        card, lines = _discharge_card_en(features, stage1)
-        card["patient_line"] = f"Prepared for {case_id} (synthetic teaching case)."
         summary = text or _plain_summary_from_stage1(features, stage1)
     else:
-        card, lines = _generic_discharge_card(case_id)
         summary = text
+    med_keys, warning_keys = _card_keys(features)
+    card = _discharge_card_en(case_id, med_keys, warning_keys)
 
-    card["language"] = lang
-    card["language_name"] = _LANGUAGE_NAMES[lang]
-    card.update(_CARD_HEADING_TRANSLATIONS.get(lang, {}))
-
-    service = get_cohere_service()
-    translated_text = ""
+    summary_text = summary
+    translation_mode = "live"
     if lang != "en":
-        full = "\n".join([summary, *lines])
-        res = service.translate(full, target_language=lang, force_refresh=body.force_refresh)
-        translated_text = res.text  # '' with success=False telemetry on failure
-    if not translated_text and lang == "en":
-        translated_text = "\n".join([summary, *lines])
+        english_instructions = [p["instruction"] for p in card["paused_meds"]]
+        _localize_card(card, med_keys, warning_keys, lang, case_id)
+        # One batched live call for the dynamic strings; the scaffold is static.
+        dynamic = [s for s in [summary] if s] + english_instructions
+        numbered = "\n".join(f"{i}. {s}" for i, s in enumerate(dynamic, start=1))
+        res = get_cohere_service().translate(numbered, target_language=lang, force_refresh=body.force_refresh)
+        parsed = _parse_numbered(res.text, len(dynamic)) if res.telemetry.success and dynamic else None
+        if parsed is not None:
+            translation_mode = "cached" if res.telemetry.cache_hit else "live"
+            if summary:
+                summary_text, parsed = parsed[0], parsed[1:]
+            for med, instruction in zip(card["paused_meds"], parsed):
+                med["instruction"] = instruction
+        else:
+            translation_mode = "fallback"
+            summary_text = ""
+    translated_text = "\n".join([s for s in [summary_text] if s] + _card_lines(card))
 
     return {
         # frozen DischargeCardResponse fields
@@ -1787,6 +1800,8 @@ def translate_discharge(body: TranslateDischargeBody) -> dict[str, Any]:
         "translation_model": COHERE_TRANSLATE_MODEL,
         # presentation fields
         **card,
+        "summary_text": summary_text,
+        "translation_mode": translation_mode,
     }
 
 

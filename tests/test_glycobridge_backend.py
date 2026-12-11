@@ -611,6 +611,30 @@ class TestFastAPIEndpoints:
         assert payload["plain_summary"].strip()
         assert payload["translated_text"].strip()
 
+    def test_translate_discharge_card_is_fully_localized(self, client):
+        payload = client.post(
+            "/api/translate-discharge",
+            json={"case_id": "mr-patel", "language": "hi"},
+        ).json()
+
+        def devanagari(text: str) -> bool:
+            return any("\u0900" <= ch <= "\u097f" for ch in text)
+
+        rendered = [
+            payload["title"], payload["patient_line"], payload["paused_meds_heading"],
+            payload["warning_heading"], payload["emergency_line"], payload["rescue_heading"],
+            payload["rescue_note"], payload["recheck_line"], payload["footer_note"],
+            payload["when_to_seek_help"],
+            *payload["warning_items"],
+            *(r["item"] for r in payload["rescue_items"]),
+            *(m["med"] for m in payload["paused_meds"]),
+            *(m["instruction"] for m in payload["paused_meds"]),
+        ]
+        assert payload["paused_meds"], "Mr. Patel has paused medications"
+        untranslated = [s for s in rendered if not devanagari(s)]
+        assert not untranslated, untranslated
+        assert "mr-patel" not in payload["patient_line"]
+
     @requires_cohere
     def test_ask_clinical_with_citations(self, client):
         response = client.post(

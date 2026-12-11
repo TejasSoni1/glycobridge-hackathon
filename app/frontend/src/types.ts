@@ -240,6 +240,9 @@ export interface DischargeContent {
   rescue_items: { item: string; amount: string }[];
   recheck_line: string;
   footer_note: string;
+  when_to_seek_help?: string; // Rule-of-15 escalation advice
+  summary_text?: string; // plain summary in `language`; '' when the live translation failed
+  translation_mode?: BackendMode;
 }
 
 // -------------------------- POST /api/ask-clinical ---------------------------
