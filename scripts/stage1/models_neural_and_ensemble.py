@@ -605,8 +605,12 @@ def run_s4_multitask_neural_and_pca_spline(bundle, splits, seed: int = 42) -> Di
 
         pa_all = _fit_pca_spline(Xtr[tr], y[tr], eva, seed)[1]
         if torch is not None:
-            torch_used = True
-            pb_all = _fit_neural_torch(Xtr[tr], _slice_heads(heads, tr), y[tr], eva, seed)[1]
+            try:
+                torch_used = True
+                pb_all = _fit_neural_torch(Xtr[tr], _slice_heads(heads, tr), y[tr], eva, seed)[1]
+            except Exception:  # broken/CUDA-OOM torch -> resilient fallback
+                torch_used = False
+                pb_all = _fit_neural_sklearn(Xtr[tr], y[tr], eva, seed)[1]
         else:
             pb_all = _fit_neural_sklearn(Xtr[tr], y[tr], eva, seed)[1]
 

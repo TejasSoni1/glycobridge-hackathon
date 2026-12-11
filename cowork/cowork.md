@@ -201,12 +201,21 @@ c-i-ai/
 └── scripts/
     ├── verify_cohere.py                # 4-model Cohere Platform API smoke test
     ├── hdn_schema_inspector.py         # Zero-PHI schema/quantile inspector for HDN ~/gcs/
-    └── hdn_diabetes_analysis.py        # ★ Turnkey HDN EDA, outlier filter, PCA, 4-method ranking & M0–M3 ablation
+    ├── hdn_diabetes_analysis.py        # Turnkey HDN EDA, outlier filter, PCA, 4-method ranking & M0–M3 ablation
+    ├── hdn_stage1_arena.py             # ★ Single-file uploadable HDN runner benchmarking S1–S5 + S2b & exporting Stage 2 JSON
+    ├── run_stage1_benchmark.py         # Modular Stage 1 Arena CLI entry point
+    ├── bundle_stage1_for_hdn.py        # Rebuilds hdn_stage1_arena.py from scripts/stage1/*
+    └── stage1/
+        ├── features_and_targets.py     # Rich 0–8h temporal coupling, SI scaler recovery & training-only 0–72h aux targets
+        ├── models_tabular_survival.py  # S1 (Hurdle Multi-Task), S2 (Pruned GBDT/LR), S2b (Compact SI LR), S3 (3-Bin Survival)
+        └── models_neural_and_ensemble.py # S4 (Multi-Task Neural + PCA/Spline + TabPFN), S5 (Calibrated Super-Ensemble + Conformal 90%)
 └── tests/
-    └── test_hdn_diabetes_analysis.py   # End-to-end synthetic GIM-schema verification test
+    ├── test_hdn_diabetes_analysis.py   # End-to-end synthetic GIM-schema EDA test
+    └── test_stage1_benchmark.py        # End-to-end synthetic S1–S5 Arena + single-file bundle test (2/2 passing)
 ```
 
 ### Change Log
+- **2026-12-10 (Stage 1 Multi-Architecture Arena Shipped — S1–S5):** Built & end-to-end tested (`2/2` passing in `tests/test_stage1_benchmark.py`) a 6-model Stage 1 benchmark suite in [`scripts/stage1/`](../scripts/stage1/) bundled into a single uploadable HDN script [`scripts/hdn_stage1_arena.py`](../scripts/hdn_stage1_arena.py). Benchmarks **S1** (Factorized Hurdle + 17× continuous `log(min_glur_72h)` + auxiliary POCT supervision), **S2** (Inside-fold Top-K pruned GBDT/LogReg + insulin–glucose coupling + NPO/CIWA orders), **S2b** (Compact ~19-feature portable SI-unit LogReg), **S3** (Lightweight 3-bin Discrete-Time Survival Hazard `0–8h / 8–24h / 24–72h`), **S4** (Multi-task Neural + `PC6/PC8` Spline-LogReg + optional TabPFN), and **S5** (Nested-CV Calibrated Super-Ensemble + Platt/Isotonic + Split Conformal 90% interval `qhat`), exporting `best_stage1_model.json`, `si_scalers.json`, and `conformal_calibration.json` to `~/outputs/stage1_arena/`.
 - **2026-12-10 (Team Handoff Pack Created):** Wrote zero-PHI, coding-agent-ready [`cowork/TEAM_HANDOFF.md`](TEAM_HANDOFF.md) consolidating all HDN paths, cohort/imbalance stats (`4,528` stays / `112` positives / `35.3%` repeat patients), the 5 data breakthroughs (`lab_glpoc`, drift traps, `[0,1]` baseline recovery, `diet_npo`/`opcociwacare`), M0–M3 ablations, Top-40 consensus features, `PC6`/`PC8` latent axes, DeepHit evaluation, S1–S5 roadmap, and exact Stage 1 → Stage 2 JSON contract for all 3 teammates.
 - **2026-12-10 (Stage 1 HDN Analysis Suite Shipped):** Built & verified [`scripts/hdn_diabetes_analysis.py`](../scripts/hdn_diabetes_analysis.py) (+ [`tests/test_hdn_diabetes_analysis.py`](../tests/test_hdn_diabetes_analysis.py), passing end-to-end) via `deepseek` North Code worker. Discovered 4 major GIM schema breakthroughs from zero-PHI audit: ① **`lab_glpoc`** (point-of-care glucose in real `mmol/L`) is present in 55.5% train & 58.1% valid but missing from `cohort.py`/`baseline.csv`; ② `baseline.csv` is `[0,1]` pre-imputed (`miss=0%`), whereas `raw-data` has real Canadian SI units + true missingness; ③ caught severe train→valid drift traps (`diabetic_spocglucresult` 797→0, `lab_hba1` 305→2, `lab_igab` 165→134) + 161/232 sparse med columns (`<20` stays); ④ raw `0–8h` `medication_admin.csv` & `clinical_orders.csv` unlock insulin timing + NPO/fasting signals. Upload `scripts/hdn_diabetes_analysis.py` into HDN `~/` and run `python ~/hdn_diabetes_analysis.py` to output cleaned SI matrices, outlier/drift audits, PCA scree/loadings, 4-method feature tiers, and M0→M3 `StratifiedGroupKFold` ablations into `~/outputs/eda/`.
 - **2026-12-10 (Track 1 Selected — Dataset Analysis Kickoff):** Team selected **Challenge 1: Diabetes Treatment in Hospital (`GIM`)** and split into 3 Stage 1 workstreams (Baseline ~65% AUC, Dataset/PCA/Feature Analysis — Tejas, Time-Series Improvements) + 1 Stage 2 UI lead. Added zero-PHI [`scripts/hdn_schema_inspector.py`](../scripts/hdn_schema_inspector.py) to inspect `~/gcs/raw-data/train/` and `~/gcs/pre-processed/` schemas, SI units (`p01`/`p50`/`p99`), and dictionary names without ever printing patient rows or IDs.
