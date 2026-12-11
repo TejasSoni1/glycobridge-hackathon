@@ -21,13 +21,12 @@ export default function Act2LensRerank({ analysis, apiMode, lens, onLensChange }
   return (
     <article aria-label="Act 2 — Clinical lenses" className="glyco-act-in mx-auto w-full max-w-[760px]">
       <div className="flex items-baseline justify-between gap-4">
-        <span className="kicker">02 · CLINICAL LENSES</span>
-        <span className="whisper">{actWhisper(1, apiMode)}</span>
+        <span className="kicker">03 · CLINICAL LENSES</span>
+        <span className="whisper">{actWhisper(2, apiMode)}</span>
       </div>
       <h1 className="mt-3 font-display text-[28px] font-medium leading-tight text-ink">
         Ask the model what matters right now.
       </h1>
-      <p className="mt-2 text-[14px] text-ink-60">Same patient. Different question. Different order.</p>
 
       <div className="mt-8">
         <DriverLens analysis={analysis} lens={lens} onLensChange={onLensChange} />

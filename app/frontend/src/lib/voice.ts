@@ -94,21 +94,22 @@ export function localVoiceResult(transcript: string): VoiceCommandResult {
 }
 
 // ---------------------------------------------------------------------------
-// Guided-mode act routing (DESIGN_SPEC_V2 §6.4 — pinned, 0-indexed):
-//   rerank_drivers → Act 2 (index 1) · lever toggles / set_glargine → Act 3
-//   (index 2) · show_discharge → Act 4 (index 3) · ask_clinical → stays on the
+// Guided-mode act routing (DESIGN_SPEC_V2 §6.4 — pinned, 0-indexed, shifted +1
+// for the Act 0 Live Intake opener):
+//   rerank_drivers → Act 3 (index 2) · lever toggles / set_glargine → Act 4
+//   (index 3) · show_discharge → Act 5 (index 4) · ask_clinical → stays on the
 //   current act (the shell shows the answer as a toast).
 // ---------------------------------------------------------------------------
 
 export function routeVoiceActionToAct(action: VoiceAction): number | null {
   switch (action.type) {
     case 'rerank_drivers':
-      return 1;
+      return 2;
     case 'toggle_lever':
     case 'set_glargine':
-      return 2;
-    case 'show_discharge':
       return 3;
+    case 'show_discharge':
+      return 4;
     case 'ask_clinical':
       return null;
   }
@@ -143,7 +144,7 @@ export function voiceActionSummary(action: VoiceAction): string {  switch (actio
       return `Discharge card · ${langs[action.language] ?? action.language}`;
     }
     case 'ask_clinical':
-      return `Ask GlycoBridge: "${action.question.length > 48 ? action.question.slice(0, 45) + '…' : action.question}"`;
+      return `Ask Suraksha: "${action.question.length > 48 ? action.question.slice(0, 45) + '…' : action.question}"`;
   }
 }
 
@@ -152,33 +153,36 @@ export function voiceActionSummary(action: VoiceAction): string {  switch (actio
 // Same contract the live /api/rerank-drivers endpoint will serve.
 // ---------------------------------------------------------------------------
 
-const RENAL_PATTERN = /egfr|creatinine|renal|kidney|\bcr\b|\baki\b/i;
-const OVERNIGHT_PATTERN = /0[–-]8h|overnight|night|nocturnal|glargine|intake/i;
+const RENAL_PATTERN = /egfr|creatinine|renal|kidney|\bcr\b|\baki\b|\bckd\b/i;
+const OVERNIGHT_PATTERN = /0[–-]8h|overnight|night|nocturnal|glargine|basal insulin|intake/i;
 
+// Crisp 4–7 word tags — one unique tag per driver, never the same sentence
+// repeated on three rows. Patterns must match BOTH the live backend's Stage-1
+// feature names and the shortened demo-snapshot labels.
 const FEATURE_RATIONALE: { pattern: RegExp; rationale: string }[] = [
-  { pattern: /egfr/i, rationale: 'Renal clearance axis — insulin & secretagogue accumulation tracks eGFR.' },
-  { pattern: /creatinine/i, rationale: 'Rising creatinine = falling renal insulin clearance during this admission.' },
-  { pattern: /sulfonylurea|glimepiride/i, rationale: 'Highest-risk class in CKD — holdable at once at the bedside.' },
-  { pattern: /glargine/i, rationale: 'Basal insulin on board — the dose is directly reducible now.' },
-  { pattern: /lowest 0[–-]8h/i, rationale: 'Nadir glucose already inside the first 8h — overnight surveillance.' },
-  { pattern: /po intake|intake|npo/i, rationale: 'Poor intake removes the carbohydrate buffer under fixed doses.' },
-  { pattern: /stress hyperglycemia|shr/i, rationale: 'Admission glucose sits far below the chronic set-point (SHR).' },
-  { pattern: /hba1c/i, rationale: 'Chronic control sets the patient-specific glucose set-point (eAG).' },
-  { pattern: /linagliptin|dpp/i, rationale: 'DPP-4i carries low intrinsic hypoglycemia risk — usually continuable.' },
-  { pattern: /metformin/i, rationale: 'Metformin itself rarely causes hypoglycemia; hold is renal-driven (lactate).' },
+  { pattern: /egfr/i, rationale: 'Insulin clearance tracks eGFR.' },
+  { pattern: /creatinine/i, rationale: 'Rising Cr = falling insulin clearance.' },
+  { pattern: /sulfonylurea|glimepiride/i, rationale: 'Holdable now — highest CKD risk.' },
+  { pattern: /glargine|basal insulin/i, rationale: 'Dose directly reducible tonight.' },
+  { pattern: /glucose|0[–-]8h|nadir/i, rationale: 'Glucose nadir already low.' },
+  { pattern: /po intake|intake|npo/i, rationale: 'No carb buffer under fixed doses.' },
+  { pattern: /stress hyperglycemia|\bshr\b|relative hypoglycemia/i, rationale: 'Far below chronic set-point.' },
+  { pattern: /hba1c/i, rationale: 'Sets the glucose set-point.' },
+  { pattern: /linagliptin|dpp/i, rationale: 'DPP-4i — low intrinsic hypo risk.' },
+  { pattern: /metformin/i, rationale: 'Hypo rare; hold is renal-driven.' },
 ];
 
 const LENS_DEFAULT_RATIONALE: Record<RerankLens, string> = {
-  ml: 'Stage 1 SHAP — magnitude of contribution to the 72h probability.',
-  modifiable: 'Actionable at the bedside — a lever exists for this driver.',
-  renal: 'Renal clearance lens — ranked by eGFR/AKI interaction with drug levels.',
-  overnight: 'Overnight lens — ranked by impact inside the 8–24h peak window.',
-  custom: 'Custom clinical focus — ranked by semantic match to your query.',
+  ml: 'SHAP magnitude — model default.',
+  modifiable: 'A bedside lever exists.',
+  renal: 'Ranked by renal drug clearance.',
+  overnight: 'Ranked for the 8–24h window.',
+  custom: 'Semantic match to your query.',
 };
 
 function rationaleFor(d: ShapDriver, lens: RerankLens, query?: string): string {
   const known = FEATURE_RATIONALE.find((f) => f.pattern.test(d.feature));
-  if (lens === 'custom' && query) return `${known?.rationale ?? LENS_DEFAULT_RATIONALE.custom} Focus: "${query}".`;
+  if (lens === 'custom' && query) return `${known?.rationale ?? LENS_DEFAULT_RATIONALE.custom} · "${query}"`;
   return known?.rationale ?? LENS_DEFAULT_RATIONALE[lens];
 }
 

@@ -1,4 +1,4 @@
-"""GlycoBridge shared Pydantic v2 contracts.
+"""Suraksha shared Pydantic v2 contracts.
 
 Frozen field names for the inpatient hypoglycemia CDS backend. Every clinical
 measurement is documented with its SI unit so that the Stage 1 model, the
@@ -37,9 +37,18 @@ __all__ = [
     "GuidelinePassage",
     "HazardBin",
     "ImputedField",
+    "IntakeAdmissionPdfRequest",
+    "IntakeAdmissionPdfResponse",
+    "IntakeFeatureGroup",
+    "IntakeFeatureItem",
+    "IntakePdfPage",
+    "IntakePipelineStage",
+    "IntakeStage1Model",
+    "IntakeStage1Result",
     "Interventions",
     "LabOrder",
     "ModelMetadata",
+    "MonitoringCadence",
     "ParseDocumentResponse",
     "PatientFeatures",
     "ReasoningAuditResponse",
@@ -50,12 +59,17 @@ __all__ = [
     "RerankTelemetryItem",
     "SafetyFlag",
     "SHRResult",
+    "SmsAlertRequest",
+    "SmsAlertResponse",
     "Stage1Prediction",
     "TranscribeResponse",
     "UnitConversion",
     "VoiceAction",
     "VoiceIntentPlan",
     "VoiceCommandBody",
+    "WardBed",
+    "WardFloorResponse",
+    "WardSummary",
 ]
 
 
@@ -291,13 +305,53 @@ class LabOrder(GlycoBridgeModel):
 
 
 class ModelMetadata(GlycoBridgeModel):
-    """Held-out performance of the frozen Stage 1 model."""
+    """Held-out performance of the frozen Stage 1 model.
+
+    The base four metrics (``auroc``/``auprc``/``brier``/``ece``) stay frozen
+    for backwards compatibility; the GlucoGuard ensemble additionally reports
+    its official hidden-test calibration metrics (``model_format``, ``r2``
+    (Nagelkerke), ``emax``, ``eavg``, ``ece``, ``slope``, ``test_auroc``).
+    Fields the active artifact does not measure stay ``None`` rather than
+    being fabricated.
+    """
 
     source: str = Field(..., description="Training/validation data provenance, e.g. 'Health Data Nexus synthetic benchmark' (no unit).")
     auroc: float = Field(..., ge=0, le=1, description="Area under the ROC curve on the held-out set (0-1, dimensionless).")
-    auprc: float = Field(..., ge=0, le=1, description="Area under the precision-recall curve on the held-out set (0-1, dimensionless).")
-    brier: float = Field(..., ge=0, le=1, description="Brier score on the held-out set (0-1, lower is better; dimensionless).")
-    ece: float = Field(..., ge=0, le=1, description="Expected calibration error on the held-out set (0-1, lower is better; dimensionless).")
+    auprc: float | None = Field(
+        None, ge=0, le=1,
+        description="Area under the precision-recall curve on the held-out set (0-1, dimensionless); None when not reported.",
+    )
+    brier: float | None = Field(
+        None, ge=0, le=1,
+        description="Brier score on the held-out set (0-1, lower is better; dimensionless); None when not reported.",
+    )
+    ece: float | None = Field(
+        None, ge=0, le=1,
+        description="Expected calibration error on the held-out set (0-1, lower is better; dimensionless); None when not reported.",
+    )
+    model_format: str | None = Field(
+        None,
+        description="Trained-bundle format id, e.g. 'glucoguard-ensemble-v1' (no unit).",
+    )
+    test_auroc: float | None = Field(
+        None, ge=0, le=1, description="Official hidden-test AUROC (0-1, dimensionless); None when not evaluated.",
+    )
+    r2: float | None = Field(
+        None,
+        description="Official hidden-test Nagelkerke R-squared (dimensionless); None when not evaluated.",
+    )
+    emax: float | None = Field(
+        None, ge=0, le=1,
+        description="Official hidden-test maximum calibration error Emax (0-1, dimensionless); None when not evaluated.",
+    )
+    eavg: float | None = Field(
+        None, ge=0, le=1,
+        description="Official hidden-test average calibration error Eavg (0-1, dimensionless); None when not evaluated.",
+    )
+    slope: float | None = Field(
+        None,
+        description="Official hidden-test calibration slope (dimensionless); None when not evaluated.",
+    )
 
 
 class CohortBenchmark(GlycoBridgeModel):
@@ -310,12 +364,31 @@ class CohortBenchmark(GlycoBridgeModel):
     source: str = Field(..., description="Where the prevalence estimate comes from (no unit).")
 
 
+class MonitoringCadence(GlycoBridgeModel):
+    """Risk-stratified bedside surveillance tier derived from the 72h probability."""
+
+    tier: Literal["low", "moderate", "severe", "critical"] = Field(
+        ..., description="Monitoring tier: 'low', 'moderate', 'severe' or 'critical' (categorical, no unit)."
+    )
+    label: str = Field(..., description="Human-readable tier label, e.g. 'Critical · Intensive' (no unit).")
+    poc_interval: str = Field(
+        ..., description="Point-of-care capillary glucose interval, e.g. 'q1–2h POC glucose' (no unit)."
+    )
+    lab_interval: str = Field(
+        ..., description="Serum lab interval, e.g. 'q4–6h BMP / Cr / K+' (no unit)."
+    )
+    labs_recommended: list[str] = Field(
+        default_factory=list, description="Ordered lab/monitoring recommendations for this tier (no unit)."
+    )
+    escalation: str = Field(..., description="Deterministic escalation action for this tier (no unit).")
+
+
 class Stage1Prediction(GlycoBridgeModel):
     """Full Stage 1 output card: calibrated risk, uncertainty, drivers and guardrails."""
 
     case_id: str = Field(..., description="Synthetic case identifier (no unit).")
     probability_72h: float = Field(
-        ..., ge=0, le=1, description="Calibrated probability of any hypoglycemia (<3.9 mmol/L) within 72h (0-1, dimensionless)."
+        ..., ge=0, le=1, description="Calibrated probability of any serum glucose <4.0 mmol/L within 72h (0-1, dimensionless)."
     )
     conformal_interval_90: list[float] = Field(
         ...,
@@ -331,6 +404,16 @@ class Stage1Prediction(GlycoBridgeModel):
     )
     risk_band: Literal["low", "moderate", "high"] = Field(
         ..., description="Traffic-light risk band: 'low', 'moderate' or 'high' (categorical, no unit)."
+    )
+    risk_score_100: int = Field(
+        ...,
+        ge=1,
+        le=99,
+        description=(
+            "Suraksha Risk Index on the 0-100 acuity scale (1-99, dimensionless): the exact "
+            "8% action threshold maps to 50. Deterministic rescaling of probability_72h; "
+            "the calibrated probability remains the number of record."
+        ),
     )
     cohort_benchmark: CohortBenchmark = Field(..., description="Base-rate context for this patient's risk band.")
     hazard_trajectory: list[HazardBin] = Field(
@@ -354,6 +437,9 @@ class Stage1Prediction(GlycoBridgeModel):
         default_factory=list, description="Suggested labs that would narrow the conformal interval."
     )
     model_metadata: ModelMetadata = Field(..., description="Held-out performance of the Stage 1 model.")
+    monitoring_cadence: MonitoringCadence | None = Field(
+        default=None, description="Risk-stratified bedside monitoring and lab cadence for this probability."
+    )
 
 
 # ---------------------------------------------------------------------------
@@ -492,6 +578,24 @@ class CounterfactualResponse(GlycoBridgeModel):
     delta: float = Field(
         ..., ge=-1, le=1, description="simulated minus base probability, in probability points (dimensionless)."
     )
+    base_risk_score_100: int = Field(
+        ...,
+        ge=1,
+        le=99,
+        description="Suraksha Risk Index (0-100 acuity scale) before any intervention (dimensionless).",
+    )
+    simulated_risk_score_100: int = Field(
+        ...,
+        ge=1,
+        le=99,
+        description="Suraksha Risk Index (0-100 acuity scale) after applying the interventions (dimensionless).",
+    )
+    score_delta: int = Field(
+        ...,
+        ge=-98,
+        le=98,
+        description="simulated_risk_score_100 minus base_risk_score_100, in index points (dimensionless).",
+    )
     base_hazard_trajectory: list[HazardBin] = Field(
         ..., min_length=3, max_length=3, description="Hazard bins for 0-8h, 8-24h and 24-72h before intervention (probabilities, 0-1)."
     )
@@ -511,6 +615,14 @@ class CounterfactualResponse(GlycoBridgeModel):
         min_length=2,
         max_length=2,
         description="90% interval [lower, upper] around the simulated probability, each 0-1 (dimensionless).",
+    )
+    monitoring_cadence: MonitoringCadence | None = Field(
+        default=None,
+        description="Monitoring cadence re-stratified on simulated_probability_72h (the post-lever tier).",
+    )
+    base_monitoring_cadence: MonitoringCadence | None = Field(
+        default=None,
+        description="Monitoring cadence for the pre-intervention probability, for the step-down comparison.",
     )
 
 
@@ -830,10 +942,22 @@ class VoiceCommandBody(StrictRequestModel):
 
 
 class DemoManifestAct(GlycoBridgeModel):
-    """One act of the 5-act guided demo rail (backend of record, no Cohere call)."""
+    """One act of the guided demo rail (backend of record, no Cohere call)."""
 
-    id: str = Field(..., description="Stable act identifier used by the demo rail, e.g. 'risk-reveal' (no unit).")
-    index: int = Field(..., ge=1, description="1-based position of the act in the demo (position, no unit).")
+    id: str = Field(..., description="Stable act identifier used by the demo rail, e.g. 'live-intake' (no unit).")
+    index: int = Field(
+        ...,
+        ge=1,
+        description=(
+            "Legacy 5-act rail position kept for backward compatibility: the pre-act "
+            "intake step shares index 1 with 'risk-reveal' (position, no unit)."
+        ),
+    )
+    flow_index: int = Field(
+        1,
+        ge=1,
+        description="Unambiguous 1-based position in the 6-act guided flow, intake first (position, no unit).",
+    )
     title: str = Field(..., description="Short act title shown on the rail (no unit).")
     headline: str = Field(..., description="One-line clinical hook shown above the act (no unit).")
     default_case_id: str = Field(..., description="Synthetic case loaded when the act starts (no unit).")
@@ -856,8 +980,227 @@ class DemoManifestAct(GlycoBridgeModel):
 
 
 class DemoManifestResponse(GlycoBridgeModel):
-    """Output of ``GET /api/demo-manifest``: the frozen 5-act demo script."""
+    """Output of ``GET /api/demo-manifest``: the 6-act guided demo script."""
 
     demo_title: str = Field(..., description="Display title of the guided demo (no unit).")
     estimated_minutes: float = Field(..., ge=0, description="Presenter runtime estimate in minutes (min).")
     acts: list[DemoManifestAct] = Field(..., min_length=1, description="Acts in presentation order.")
+    flow: list[str] = Field(
+        default_factory=list,
+        description="Act ids in 6-act presentation order, intake first (no unit).",
+    )
+
+
+# ---------------------------------------------------------------------------
+# Live 3-page PDF intake (POST /api/intake-admission-pdf)
+# ---------------------------------------------------------------------------
+# The Act 0 contract: Diabetes Challenge.pdf pp. 5-7 -> parse-v5.0 markdown ->
+# Canadian SI feature vector -> Stage 1 score. Every field name is pinned by
+# app/frontend/src/types.ts (IntakePipelineResult).
+
+IntakeFlag = Literal["danger", "teal", "neutral"]
+IntakeStageId = Literal["document", "parse", "extract", "stage1"]
+IntakeMode = Literal["live", "cached", "fallback"]
+
+
+class IntakePdfPage(GlycoBridgeModel):
+    """One parsed page of the admission PDF."""
+
+    page_number: int = Field(..., ge=1, description="Page number inside the source PDF, e.g. 5 (page).")
+    label: str = Field(..., description="Short page label for the viewer tab, e.g. 'HPI & Meds' (no unit).")
+    image_url: str = Field(
+        ...,
+        description="Page render: a whitelisted /api/assets/... path for the preset, or an inline data: URI for an upload (no unit).",
+    )
+    markdown_snippet: str = Field(..., description="Whitespace-collapsed parse-v5.0 markdown excerpt for this page (no unit).")
+    highlights: list[str] = Field(
+        default_factory=list, description="Key OCR/table lines pulled from this page (no unit)."
+    )
+
+
+class IntakePipelineStage(GlycoBridgeModel):
+    """One node of the 4-stage intake workflow diagram."""
+
+    id: IntakeStageId = Field(..., description="Stage id: 'document', 'parse', 'extract' or 'stage1' (no unit).")
+    label: str = Field(..., description="Human label, e.g. 'Cohere parse-v5.0' (no unit).")
+    model: str = Field(..., description="Model or component that ran this stage, e.g. 'parse-v5.0' (no unit).")
+    status: Literal["pending", "running", "done"] = Field(..., description="Stage lifecycle state (no unit).")
+    latency_ms: int = Field(..., ge=0, description="Wall-clock time spent in this stage (ms).")
+    metric: str = Field(..., description="One-line outcome, e.g. '3 pages' or '44.8%' (no unit).")
+
+
+class IntakeFeatureItem(GlycoBridgeModel):
+    """One extracted SI feature with page provenance."""
+
+    label: str = Field(..., description="Feature label, e.g. 'Admission glucose' (no unit).")
+    value: str = Field(..., description="Display value with its SI unit, e.g. '4.3 mmol/L' (no unit).")
+    page: int = Field(..., ge=1, description="Source page number the provenance chip jumps to (page).")
+    flag: IntakeFlag = Field(..., description="Traffic-light flag: 'danger', 'teal' or 'neutral' (no unit).")
+
+
+class IntakeFeatureGroup(GlycoBridgeModel):
+    """A hairline clinical signal group (Glycemic Trap, Renal & Intake Stress, ...)."""
+
+    group: str = Field(..., description="Group heading, e.g. 'Glycemic Trap' (no unit).")
+    items: list[IntakeFeatureItem] = Field(..., min_length=1, description="Items in this group.")
+
+
+class IntakeStage1Model(GlycoBridgeModel):
+    """Stage 1 model provenance: the zero-PHI weights-only artifact."""
+
+    active_name: str = Field(..., description="Short active model slot name, e.g. 'HDN Champion v3' (no unit).")
+    artifact_path: str = Field(..., description="Repo-relative weights artifact path, e.g. 'models/stage1_model.json' (no unit).")
+    cv_auroc: float | None = Field(None, ge=0, le=1, description="5-fold grouped CV AUROC from the artifact (0-1).")
+    test_auroc: float | None = Field(None, ge=0, le=1, description="Official hidden-test AUROC (0-1).")
+    test_r2: float | None = Field(None, description="Official hidden-test R2 (dimensionless).")
+    test_eavg: float | None = Field(None, ge=0, description="Official hidden-test expected calibration error Eavg (0-1).")
+    test_slope: float | None = Field(None, description="Official hidden-test calibration slope (dimensionless).")
+    swap_ready: str = Field(
+        ...,
+        description="Display label for the hot-swap slot, e.g. 'Noel C=0.827 drop-in ready' (no unit).",
+    )
+
+
+class IntakeStage1Result(GlycoBridgeModel):
+    """Stage 1 risk handoff at the end of the intake pipeline."""
+
+    probability_72h: float = Field(..., ge=0, le=1, description="Calibrated 72h hypoglycemia probability (0-1).")
+    conformal_interval_90: list[float] = Field(
+        ..., min_length=2, max_length=2, description="90% split-conformal interval [lower, upper] (0-1)."
+    )
+    peak_risk_window: str = Field(..., description="Window with the highest hazard, e.g. '8-24h' (hours).")
+    severity: Literal["critical", "caution", "stable", "info"] = Field(
+        ..., description="Presentation severity band derived from the Stage 1 risk band (no unit)."
+    )
+
+
+class IntakeAdmissionPdfResponse(GlycoBridgeModel):
+    """Output of ``POST /api/intake-admission-pdf`` — the pinned Act 0 contract."""
+
+    source_title: str = Field(..., description="Human source line, e.g. 'Diabetes Challenge.pdf · pp. 5–7 (Mrs. Gupta)' (no unit).")
+    mode: IntakeMode = Field(..., description="'live' (fresh parse), 'cached' (disk replay) or 'fallback' (offline markdown).")
+    total_latency_ms: int = Field(..., ge=0, description="End-to-end pipeline latency (ms).")
+    pages: list[IntakePdfPage] = Field(..., min_length=1, description="Parsed pages in source order.")
+    stages: list[IntakePipelineStage] = Field(..., min_length=1, description="Workflow stages: document, parse, extract, stage1.")
+    extracted_groups: list[IntakeFeatureGroup] = Field(..., min_length=1, description="Grouped SI features with page provenance.")
+    combined_markdown: str = Field(..., description="Verbatim parse-v5.0 markdown across all pages (no unit).")
+    stage1_model: IntakeStage1Model = Field(..., description="Stage 1 artifact provenance and hidden-test metrics.")
+    stage1_result: IntakeStage1Result = Field(..., description="Stage 1 risk handoff.")
+
+
+class IntakeAdmissionPdfRequest(StrictRequestModel):
+    """JSON body for the preset (no-upload) intake call."""
+
+    preset: str = Field("mrs_gupta_pdf", description="Demo preset id; only 'mrs_gupta_pdf' is bundled (no unit).")
+    force_live: bool = Field(False, description="Bypass the parse-v5.0 disk cache and force fresh API calls (boolean flag).")
+
+
+# ---------------------------------------------------------------------------
+# Ward command centre (35 synthetic beds, zero PHI)
+# ---------------------------------------------------------------------------
+
+
+class WardSummary(GlycoBridgeModel):
+    """Header card for one synthetic hospital ward."""
+
+    id: Literal["4A", "4B", "4C", "4D"] = Field(..., description="Ward id: '4A', '4B', '4C' or '4D' (no unit).")
+    name: str = Field(..., description="Ward display name, e.g. '4A · North GIM' (no unit).")
+    subtitle: str = Field(..., description="Short architecture / cohort description (no unit).")
+    attending: str = Field(..., description="Synthetic attending physician label (no unit).")
+    total_beds: int = Field(..., ge=0, description="Beds on this ward (count).")
+    critical_count: int = Field(..., ge=0, description="Beds in the critical monitoring tier (count).")
+    severe_count: int = Field(..., ge=0, description="Beds in the severe monitoring tier (count).")
+    moderate_count: int = Field(..., ge=0, description="Beds in the moderate monitoring tier (count).")
+    low_count: int = Field(..., ge=0, description="Beds in the low monitoring tier (count).")
+
+
+class WardBed(GlycoBridgeModel):
+    """One synthetic bed with its live Stage 1 risk and monitoring cadence."""
+
+    bed_id: str = Field(..., description="Stable bed id, e.g. '4A-03' (no unit).")
+    room: str = Field(..., description="Room label, e.g. '4A-03' (no unit).")
+    ward: Literal["4A", "4B", "4C", "4D"] = Field(..., description="Ward id the bed belongs to (no unit).")
+    patient_name: str = Field(..., description="Synthetic teaching-case name, e.g. 'Mrs. Gupta' (no unit).")
+    age_sex: str = Field(..., description="Age and sex label, e.g. '72F' (no unit).")
+    diagnosis: str = Field(..., description="Admission diagnosis summary (no unit).")
+    case_id: Literal["mrs-gupta", "mr-patel", "mrs-chen"] | None = Field(
+        default=None, description="Deep-dive synthetic case id when this bed is a hero case (no unit)."
+    )
+    probability_72h: float = Field(..., ge=0, le=1, description="72h hypoglycemia probability (0-1).")
+    risk_score_100: int = Field(
+        ...,
+        ge=1,
+        le=99,
+        description=(
+            "Suraksha Risk Index on the 0-100 acuity scale (1-99): the exact 8% action "
+            "threshold maps to 50. Deterministic rescaling of probability_72h (dimensionless)."
+        ),
+    )
+    risk_tier: Literal["low", "moderate", "severe", "critical"] = Field(
+        ..., description="Monitoring tier for this probability (categorical, no unit)."
+    )
+    peak_window: str = Field(..., description="Peak hazard window, e.g. '8-24h' (hours).")
+    admission_glucose_mmol: float = Field(..., ge=0, description="Admission glucose (mmol/L, SI).")
+    egfr: float = Field(..., ge=0, description="eGFR (mL/min/1.73m2).")
+    top_drivers: list[str] = Field(..., min_length=1, max_length=3, description="Three crisp risk drivers (no unit).")
+    monitoring_cadence: MonitoringCadence = Field(..., description="Risk-stratified bedside monitoring cadence.")
+    sms_alert_recommended: bool = Field(
+        ..., description="True for critical/severe beds where an SMS page is recommended (boolean flag)."
+    )
+    last_sms_sent_at: str | None = Field(
+        default=None, description="ISO UTC timestamp of the last SMS escalation for this bed, if any."
+    )
+
+
+class WardFloorResponse(GlycoBridgeModel):
+    """``GET /api/ward-floor`` — the 4-ward, 35-bed synthetic command centre."""
+
+    wards: list[WardSummary] = Field(..., description="Ward header cards (filtered to the requested ward when given).")
+    beds: list[WardBed] = Field(..., description="Beds in floor order (filtered to the requested ward when given).")
+    counts: dict[str, int] = Field(
+        ..., description="Tier census: total, critical, severe, moderate, low (counts)."
+    )
+
+
+# ---------------------------------------------------------------------------
+# Physician SMS escalation (Twilio / Textbelt / ntfy.sh / simulated)
+# ---------------------------------------------------------------------------
+
+
+class SmsAlertRequest(StrictRequestModel):
+    """JSON body for ``POST /api/alerts/sms`` (synthetic beds only, zero PHI)."""
+
+    to_phone: str | None = Field(
+        default=None, description="Caregiver handset in E.164 form; falls back to ALERT_DEFAULT_PHONE (no unit)."
+    )
+    bed_id: str | None = Field(default=None, description="Ward bed id, e.g. '4A-03'; resolves the rest of the alert (no unit).")
+    room: str | None = Field(default=None, description="Room label when bed_id is not supplied (no unit).")
+    ward: str | None = Field(default=None, description="Ward id when bed_id is not supplied (no unit).")
+    case_id: str | None = Field(default=None, description="Optional synthetic case id for deep-link context (no unit).")
+    patient_label: str | None = Field(default=None, description="Synthetic patient label; defaults to the bed's name (no unit).")
+    probability_72h: float | None = Field(
+        default=None, ge=0, le=1, description="72h hypoglycemia probability; defaults to the bed's live score (0-1)."
+    )
+    poc_interval: str | None = Field(
+        default=None, description="Point-of-care cadence override; defaults to the tier's interval (no unit)."
+    )
+    custom_note: str | None = Field(default=None, description="Optional clinician note appended to the page (no unit).")
+    tier: Literal["low", "moderate", "severe", "critical"] | None = Field(
+        default=None, description="Optional tier override; defaults to the cadence tier for the probability (no unit)."
+    )
+
+
+class SmsAlertResponse(GlycoBridgeModel):
+    """Result of one physician SMS escalation (also the history row shape)."""
+
+    status: Literal["sent", "simulated", "failed"] = Field(
+        ..., description="Delivery status: 'sent', 'simulated' or 'failed' (no unit)."
+    )
+    provider: Literal["twilio", "textbelt", "ntfy", "simulated"] = Field(
+        ..., description="Transport that handled the alert (no unit)."
+    )
+    message_id: str = Field(..., description="Carrier message id, or 'SM_SIM_<hex>' in simulated mode (no unit).")
+    to_phone: str = Field(..., description="Caregiver handset the alert targeted (E.164, no unit).")
+    body: str = Field(..., description="Exact alert text that was sent (no unit).")
+    sent_at: str = Field(..., description="ISO UTC timestamp of the send attempt (no unit).")
+    detail: str | None = Field(default=None, description="Human-readable transport detail or error (no unit).")

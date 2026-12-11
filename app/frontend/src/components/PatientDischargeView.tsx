@@ -21,10 +21,10 @@ const MONO = "[font-family:'IBM_Plex_Mono',ui-monospace,monospace] tabular-nums"
 const FOCUS_RING =
   'focus-visible:outline-none focus-visible:ring-[1.5px] focus-visible:ring-[#0F766E] focus-visible:ring-offset-2 focus-visible:ring-offset-[#FAF9F6]';
 
-/** A dose-changed med that is still being taken (glargine titration) —
- * continues at home as KEEP TAKING rather than sitting in the paused zone.
- * Detection is English-only by design; localized sheets keep every row
- * under the data's own paused heading, which stays truthful in-language. */
+/** Legacy English-only demo-snapshot split: a dose-changed med that is still
+ * being taken (glargine titration) stays in a KEEP zone instead of the paused
+ * zone. Runs ONLY when the backend did not send a localized keep_meds split;
+ * live sheets always arrive pre-split and translated. */
 const CONTINUING = /\b(reduced|titrat|adjust|new dose|lower(ed)? dose|cut)\b/i;
 const HARD_STOP = /\b(stop|paus|rest|do not restart)\b/i;
 
@@ -100,11 +100,19 @@ export default function PatientDischargeView({
   translating,
   apiMode,
 }: DischargeViewProps) {
-  const continuing = discharge.paused_meds.filter((m) => CONTINUING.test(m.instruction) && !HARD_STOP.test(m.instruction));
-  const paused = discharge.paused_meds.filter((m) => !continuing.includes(m));
+  // Backend-localized split wins (P0-3): paused_meds + keep_meds arrive fully
+  // translated in-language with their own headings. The English-instruction
+  // regex split runs ONLY when keep_meds is undefined (older demo snapshots).
+  const hasKeepFromData = discharge.keep_meds !== undefined;
+  const keepFromData = discharge.keep_meds ?? [];
+  const continuing = hasKeepFromData
+    ? keepFromData
+    : discharge.paused_meds.filter((m) => CONTINUING.test(m.instruction) && !HARD_STOP.test(m.instruction));
+  const paused = hasKeepFromData ? discharge.paused_meds : discharge.paused_meds.filter((m) => !continuing.includes(m));
+  const keepHeading = discharge.keep_meds_heading ?? 'Keep taking';
 
   return (
-    <div lang={discharge.language} className="mx-auto w-full max-w-[640px]">
+    <div lang={discharge.language} className="mx-auto w-full max-w-[640px] pb-36 print:pb-0">
       {/* Control bar — hidden on paper */}
       <div className="no-print mb-4 flex flex-wrap items-center justify-between gap-3">
         <div
@@ -181,7 +189,7 @@ export default function PatientDischargeView({
                 <div className="mt-5">
                   <h3 className="flex items-center gap-2 text-[11.5px] font-semibold uppercase tracking-[0.08em] text-[#141413]">
                     <KeepGlyph />
-                    Keep taking
+                    {keepHeading}
                   </h3>
                   <ul className="mt-2.5 space-y-3">
                     {continuing.map((m) => (
@@ -222,6 +230,11 @@ export default function PatientDischargeView({
                   ))}
                 </ul>
                 <p className="mt-3 text-[15px] text-[#57534E]">{discharge.recheck_line}</p>
+                {discharge.when_to_seek_help && (
+                  <p className="mt-3 border-l-2 border-[#B9DBD6] pl-3 text-[15px] leading-[1.6] text-[#141413]">
+                    {discharge.when_to_seek_help}
+                  </p>
+                )}
               </div>
 
               <p

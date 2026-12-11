@@ -1,6 +1,7 @@
-# GlycoBridge — Agent Bring-Up Brief (Noel + coding agent)
+# Suraksha (formerly GlycoBridge) — Agent Bring-Up Brief (Noel + coding agent)
 
-> **What this is:** a verified, line-cited onboarding + fix brief for **GlycoBridge** (Canada-India AI Hackathon; inpatient hypoglycemia CDS). Written 2026-12-11 after a full audit of `app/backend/**`, `app/frontend/src/**`, `cowork/**` — every bug below was reproduced against the live backend (FastAPI TestClient on the real app) or traced to exact lines. No API keys, no PHI, synthetic cases only.
+> **STATUS UPDATE (2026-12-11 09:50 EST):** Rebranded end-to-end to **Suraksha**, and **ALL P0/P1 Cohere integration bugs in §5 below (`P0-1`, `P0-2`, `P0-3`, `P1-4`, `P1-5`, `P1-6`, `P2-7`, `P2-9`) plus the Risk Drivers text-overlap fix, interactive `ClinicalActionFlowchart`, animated Glucose Drop/Risk Arc & 7-Model Pipeline visuals, and aggressive text de-bloating are NOW IMPLEMENTED & VERIFIED (`62/62` pytest green, `npm run build` exit 0, live `hi/pa/gu/fr` discharge translation verified 100% localized).** Noel & his agent can focus directly on visual polish, creative motion/UX refinements, live Chrome mic/slip E2E QA, and rehearsal!
+> **What this is:** a verified, line-cited onboarding + architecture brief for **Suraksha** (Canada-India AI Hackathon; inpatient hypoglycemia CDS). No API keys, no PHI, synthetic cases only.
 > **How to use it:** read §1–§4 once; then work §5 top-to-bottom (priority-ordered, each entry has `file:line` → symptom → root cause → fix recipe → verify command); §6 is the frontend redesign brief; §7 is the work split + smoke-test checklist.
 > **Golden rule:** this repo is demo-day-ready. Fix contracts, elevate the *visible* product, never regress the Stage-1 math, never touch the PHI boundary, and re-run the green checks (§2.4) after every change.
 

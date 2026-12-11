@@ -3,8 +3,9 @@
 @tailwind utilities;
 
 /* ---------------------------------------------------------------
-   GlycoBridge design tokens — DESIGN_SPEC_V2 §3.2 (verbatim).
-   Two accents exactly: vermilion danger + deep clinical teal.
+   Suraksha (formerly GlycoBridge) design tokens — DESIGN_SPEC_V2
+   §3.2 (verbatim). Two accents exactly: vermilion danger + deep
+   clinical teal.
    --------------------------------------------------------------- */
 :root {
   --canvas: #FAF9F6;
@@ -217,6 +218,107 @@
   border-radius: 4px;
 }
 
+/* ---- Suraksha act-animation utilities (paint/compositor only — never
+   layout). All three honor prefers-reduced-motion below. ---- */
+
+/* Flowchart connector pulses: dashes glide along the SVG path. */
+@keyframes suraksha-dash-flow {
+  to {
+    stroke-dashoffset: -16;
+  }
+}
+.suraksha-dash-flow {
+  stroke-dasharray: 4 4;
+  animation: suraksha-dash-flow 1.2s linear infinite;
+}
+
+/* SVG gauge fill: arc draws in from empty. Consumers set
+   --suraksha-arc-len to the path length and optionally
+   --suraksha-arc-end as the resting (partial-fill) offset. */
+@keyframes suraksha-arc-draw {
+  from {
+    stroke-dashoffset: var(--suraksha-arc-len, 264);
+  }
+  to {
+    stroke-dashoffset: var(--suraksha-arc-end, 0);
+  }
+}
+.suraksha-arc-draw {
+  stroke-dasharray: var(--suraksha-arc-len, 264);
+  animation: suraksha-arc-draw 600ms var(--ease-out) both;
+}
+
+/* Driver bars grow on mount / re-rank — transform only. */
+@keyframes suraksha-bar-grow {
+  from {
+    transform: scaleX(0);
+  }
+  to {
+    transform: scaleX(1);
+  }
+}
+.suraksha-bar-grow {
+  transform-origin: left center;
+  animation: suraksha-bar-grow var(--dur-slow) var(--ease-out) both;
+}
+
+/* ---- Act 0 intake pipeline: teal scan beam + connector signal dot ----
+   Both run only while the pipeline is live (progress states, like the
+   shimmer); they explain an in-flight change and stop when it lands. */
+
+/* Scan beam — the teal laser line sweeping down the active PDF page. */
+@keyframes intake-scan-beam {
+  0% {
+    top: -3%;
+    opacity: 0;
+  }
+  12% {
+    opacity: 1;
+  }
+  88% {
+    opacity: 1;
+  }
+  100% {
+    top: 100%;
+    opacity: 0;
+  }
+}
+.intake-scan-beam {
+  animation: intake-scan-beam 1.8s cubic-bezier(0.45, 0, 0.55, 1) infinite;
+}
+
+/* Flow dot — the signal gliding along the SVG connector arrows. The element
+   is absolutely positioned on the connector strip; only `left` + opacity
+   animate (the component sets the static translate centering). */
+@keyframes intake-flow-dot {
+  0% {
+    left: 0%;
+    opacity: 0;
+  }
+  10% {
+    opacity: 1;
+  }
+  90% {
+    opacity: 1;
+  }
+  100% {
+    left: 100%;
+    opacity: 0;
+  }
+}
+.intake-flow-dot {
+  animation: intake-flow-dot 2.2s cubic-bezier(0.45, 0, 0.55, 1) infinite;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .intake-scan-beam,
+  .intake-flow-dot {
+    animation: none;
+    /* The page, arrows and stages carry the story without the decoration. */
+    opacity: 0;
+  }
+}
+
 @media (prefers-reduced-motion: reduce) {
   .glyco-act-in,
   .glyco-toast-in,
@@ -226,8 +328,14 @@
   .glyco-voice-bar,
   .glyco-voice-pulse,
   .glyco-peak-pulse,
-  .glyco-shimmer {
+  .glyco-shimmer,
+  .suraksha-dash-flow,
+  .suraksha-arc-draw,
+  .suraksha-bar-grow {
     animation: none;
+  }
+  .suraksha-arc-draw {
+    stroke-dashoffset: var(--suraksha-arc-end, 0);
   }
   .glyco-shimmer {
     background: var(--hairline);

@@ -1,5 +1,6 @@
 // ---------------------------------------------------------------------------
-// GlycoBridge — exact API contract & component prop interfaces.
+// Suraksha (formerly GlycoBridge) — exact API contract & component prop
+// interfaces.
 // The FastAPI backend (VITE_API_URL) serves these shapes; when it is offline,
 // src/data/fallbackData.ts serves identical shapes so the app is fully
 // interactive on Firebase Hosting ("Demo Snapshot" mode).
@@ -14,9 +15,9 @@ export type DischargeLanguage = 'en' | 'hi' | 'pa' | 'gu' | 'fr';
 // --------------------------- Shell modes & acts -------------------------------
 /** Guided 5-act demo (default) vs the dense workstation escape hatch (§4.1). */
 export type AppMode = 'guided' | 'workstation';
-/** Zero-based act index: 0 Risk Reveal · 1 Lenses · 2 Orders · 3 Patient · 4 Glass Box. */
-export type ActIndex = 0 | 1 | 2 | 3 | 4;
-export const ACT_COUNT = 5;
+/** Zero-based act index: 0 Live Intake · 1 Risk Reveal · 2 Lenses · 3 Orders · 4 Patient · 5 Glass Box. */
+export type ActIndex = 0 | 1 | 2 | 3 | 4 | 5;
+export const ACT_COUNT = 6;
 
 // ------------------------------ GET /api/health ------------------------------
 export interface HealthInfo {
@@ -128,11 +129,26 @@ export interface MedicationState {
   glargine_baseline_units: number; // 16 for Mrs. Gupta
 }
 
+/**
+ * One step of the Act 3 bedside action flow (hold → reduce → monitor →
+ * rescue). `lever_key` links the step to the matching titration lever so the
+ * flowchart and the sliders stay in sync; `citation_idx` points into
+ * `Analysis.citations` (1-based, matching the `[n]` markers).
+ */
+export interface ActionFlowNode {
+  id: string;
+  step_type: 'hold' | 'reduce' | 'monitor' | 'rescue';
+  title: string;
+  detail: string;
+  lever_key?: string;
+  citation_idx?: number;
+}
+
 export interface Analysis {
   case_id: string;
   patient: string; // "Mrs. Gupta · 72F"
-  probability_72h: number; // 0.448 (live-verified Mrs. Gupta — spec §7.6)
-  conformal_interval_90: [number, number]; // [0.29, 0.55]
+  probability_72h: number; // 0.153 (calibrated Mrs. Gupta — GlucoGuard ensemble)
+  conformal_interval_90: [number, number]; // [0.086, 0.257] (±0.65 logit)
   severity: Severity;
   peak_risk_window: string; // "8–24h"
   cohort_percentile: number; // 96
@@ -151,16 +167,21 @@ export interface Analysis {
   meds: MedicationState;
   stage1: Stage1Telemetry;
   unit_badges: UnitConversion[];
+  action_flow?: ActionFlowNode[];
+  /** Risk-stratified monitoring cadence (computed locally from probability_72h). */
+  monitoring_cadence?: MonitoringCadence;
 }
 
 // ------------------ POST /api/counterfactual (Command A) ---------------------
 export interface CounterfactualResult {
-  probability: number; // re-scored 0.448 -> 0.256
-  delta_pts: number; // -24 (percentage points)
+  probability: number; // re-scored 0.153 -> 0.062 (logit-space shift)
+  delta_pts: number; // -9.1 (percentage points, one decimal)
   interval: [number, number];
   hazard: HazardPoint[]; // counterfactual trajectory
   rationale?: string; // cited rationale when synthesize_rationale=true
   rationale_citations?: Citation[];
+  /** Re-stratified cadence for the re-scored probability (live-updates with sliders). */
+  monitoring_cadence?: MonitoringCadence;
 }
 
 // ----------------- POST /api/reasoning-audit (Audit Drawer) ------------------
@@ -178,6 +199,7 @@ export interface ReasoningAudit {
   tool_calls: ToolCall[];
   telemetry: { label: string; value: string }[];
   rerank: RerankCandidate[];
+  citations?: Citation[]; // retrieval evidence chips backing the audit (P1-4)
 }
 
 export interface RerankCandidate {
@@ -206,6 +228,81 @@ export interface ParsedSlip {
   source: string; // "Lifeline Diagnostics Laboratory — Mumbai"
   patient_meta: string; // "Mr. Rajesh Patel · 68/M"
   fields: ParsedSlipField[];
+}
+
+// ----------------- POST /api/intake-admission-pdf (Guided Act 0) -------------
+// Live intake & parsing pipeline: Mrs. Gupta's 3-page challenge admission
+// note (Diabetes Challenge.pdf pp. 5–7) → parse-v5.0 → Canadian SI feature
+// vector → Stage 1 ML engine. Served live by the backend or replayed from the
+// zero-PHI demo snapshot (src/data/fallbackData.ts).
+
+/** One parsed page of the admission PDF. */
+export interface IntakePage {
+  page_number: number; // 5 | 6 | 7 — within Diabetes Challenge.pdf
+  label: string; // "HPI & Meds"
+  image_url: string; // backend /api/assets/... or local /assets/mrs_gupta_note_p5.png
+  markdown_snippet: string; // verbatim parse-v5.0 markdown excerpt for the page
+  highlights: string[]; // key OCR/table lines extracted from this page
+}
+
+export type IntakePipelineStageId = 'document' | 'parse' | 'extract' | 'stage1';
+export type IntakePipelineStageStatus = 'pending' | 'running' | 'done';
+
+/** One node of the 4-stage intake workflow diagram. */
+export interface IntakePipelineStage {
+  id: IntakePipelineStageId;
+  label: string; // "Cohere parse-v5.0"
+  model: string; // "parse-v5.0" · "stage1_engine" · …
+  status: IntakePipelineStageStatus;
+  latency_ms: number;
+  metric: string; // "3 pages" · "OCR + tables" · "20 features · SHR 0.53" · "15.3%"
+}
+
+/** One extracted SI feature with clickable page provenance. */
+export interface IntakeFeatureItem {
+  label: string; // "Admission glucose"
+  value: string; // "4.3 mmol/L"
+  page: number; // 5 | 6 | 7 — provenance chip jumps the document viewer
+  flag: 'danger' | 'teal' | 'neutral';
+}
+
+/** A hairline clinical signal group (Glycemic Trap · Renal & Intake Stress · …). */
+export interface IntakeFeatureGroup {
+  group: string;
+  items: IntakeFeatureItem[];
+}
+
+/** Stage 1 model provenance — the zero-PHI weights-only artifact. */
+export interface IntakeStage1ModelMeta {
+  active_name: string; // "GlucoGuard Stage 1 Ensemble"
+  artifact_path: string; // "models/stage1_model.json"
+  cv_auroc: number; // 0.827
+  test_auroc: number; // 0.827 (official hidden test set)
+  test_r2: number; // 0.150 (Nagelkerke)
+  test_eavg: number; // 0.014 (calibration error)
+  test_slope: number; // 1.326 (conservative — no overfitting)
+  swap_ready: string; // "GlucoGuard ensemble live · integrated 2026-12-11"
+}
+
+/** Stage 1 risk handoff at the end of the intake pipeline. */
+export interface IntakeStage1Result {
+  probability_72h: number; // 0.153
+  conformal_interval_90: [number, number]; // [0.086, 0.257]
+  peak_risk_window: string; // "8–24h"
+  severity: Severity;
+}
+
+/** Full intake pipeline result — the Act 0 contract. */
+export interface IntakePipelineResult {
+  source_title: string; // "Diabetes Challenge.pdf · pp. 5–7"
+  mode: 'live' | 'cached' | 'fallback';
+  total_latency_ms: number;
+  pages: IntakePage[];
+  stages: IntakePipelineStage[];
+  extracted_groups: IntakeFeatureGroup[];
+  combined_markdown: string; // verbatim parse-v5.0 markdown (all pages)
+  stage1_model: IntakeStage1ModelMeta;
+  stage1_result: IntakeStage1Result;
 }
 
 // --------------------- POST /api/transcribe-sample & audio --------------------
@@ -238,6 +335,17 @@ export interface DischargeContent {
   rescue_items: { item: string; amount: string }[];
   recheck_line: string;
   footer_note: string;
+  /** Rule-of-15 escalation advice the backend computes (rendered Act 4). */
+  when_to_seek_help?: string;
+  /** Grade-6 plain-language summary (localized by the live backend). */
+  plain_summary?: string;
+  /** Fully translated flat card text from north-small-translate-1.0. */
+  translated_text?: string;
+  /** Heading + rows when no medication was stopped during admission. */
+  keep_meds_heading?: string;
+  /** Localized "keep taking" split; absent on older snapshots (then the card
+   *  derives it from English instructions). Optional for source-compat. */
+  keep_meds?: Array<{ med: string; instruction: string }>;
 }
 
 // -------------------------- POST /api/ask-clinical ---------------------------
@@ -260,6 +368,8 @@ export interface VoiceCommandResult {
   actions: VoiceAction[]; // dispatched onto the live workstation
   models: string[]; // e.g. ["cohere-transcribe-03-2026", "command-a-plus-05-2026"]
   mode: ApiMode;
+  /** Backend-reported liveness ("live" | "cached" | "fallback") — P2-9 honesty. */
+  backend_mode?: string;
 }
 
 // ------------------- POST /api/rerank-drivers (Rerank v5.0) ------------------
@@ -270,16 +380,97 @@ export interface RerankEntry {
   feature: string; // must match an Analysis.drivers feature
   relevance: number; // rerank-v5.0-pro score 0..1
   rationale: string; // 1-line clinical rationale (tooltip)
+  /** shap_rank - rerank_rank from the backend (positive = promoted by lens). */
+  rank_delta?: number;
 }
 
 export interface RerankResult {
   lens: RerankLens;
   order: RerankEntry[]; // drivers in new rank order
   model: string; // "rerank-v5.0-pro"
+  /** Backend-reported liveness ("live" | "cached" | "fallback") — P2-9 honesty. */
+  backend_mode?: string;
 }
 
 /** Right-column plan card tab — voice commands can auto-switch here. */
 export type PlanTab = 'plan' | 'labs' | 'ask';
+
+// ------------------- Ward floor (Pangaea ward-map view) ------------------------
+export type WardId = 'all' | '4A' | '4B' | '4C' | '4D';
+export type RiskTier = 'low' | 'moderate' | 'severe' | 'critical';
+
+/** Risk-stratified monitoring cadence — one clinical tier of bedside surveillance. */
+export interface MonitoringCadence {
+  tier: RiskTier;
+  label: string;
+  poc_interval: string;
+  lab_interval: string;
+  labs_recommended: string[];
+  escalation: string;
+}
+
+/** One architectural bed on the ward floor (synthetic, zero PHI). */
+export interface WardBed {
+  bed_id: string;
+  room: string;
+  ward: Exclude<WardId, 'all'>;
+  patient_name: string;
+  age_sex: string;
+  diagnosis: string;
+  case_id?: string;
+  probability_72h: number;
+  risk_tier: RiskTier;
+  peak_window: string;
+  admission_glucose_mmol: number;
+  egfr: number;
+  top_drivers: string[];
+  monitoring_cadence: MonitoringCadence;
+  sms_alert_recommended: boolean;
+  last_sms_sent_at?: string;
+}
+
+/** Ward header card — name, attending, and tier census for one ward. */
+export interface WardSummary {
+  id: Exclude<WardId, 'all'>;
+  name: string;
+  subtitle: string;
+  attending: string;
+  total_beds: number;
+  critical_count: number;
+  severe_count: number;
+  moderate_count: number;
+  low_count: number;
+}
+
+/** GET /api/ward-floor — full 35-bed floor (4 wards) for the map view. */
+export interface WardFloorResponse {
+  wards: WardSummary[];
+  beds: WardBed[];
+  counts: { total: number; critical: number; severe: number; moderate: number; low: number };
+}
+
+// ------------------- SMS alerts (caregiver nudge channel) ----------------------
+export interface SmsAlertRequest {
+  to_phone: string;
+  bed_id?: string;
+  room?: string;
+  ward?: string;
+  case_id?: string;
+  patient_label?: string;
+  probability_72h: number;
+  poc_interval?: string;
+  custom_note?: string;
+}
+
+export interface SmsAlertResult {
+  status: 'sent' | 'simulated' | 'failed';
+  provider: 'twilio' | 'ntfy' | 'textbelt' | 'simulated';
+  message_id: string;
+  to_phone: string;
+  body: string;
+  sent_at: string;
+  detail?: string;
+}
 
 // ------------------------- Unit conversion badges ---------------------------
 export interface UnitConversion {

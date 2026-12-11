@@ -2,17 +2,37 @@ import { useEffect, useRef, useState } from 'react';
 import type { ClinicalHeaderProps, Severity, UnitConversion, VitalsItem } from '../types';
 import { getApiBaseUrl, setApiBaseUrl, findCase, normalizeCaseId } from '../lib/api';
 import { SyntheticBadge, TealPill } from './ui';
-import { API_WHISPER, MODE_LABELS } from '../data/actCopy';
+import { API_WHISPER } from '../data/actCopy';
 import VoiceCommandBar from './VoiceCommandBar';
 
 // ---------------------------------------------------------------------------
+// Shell modes — 'ward' (the Ward Command Center floor map) joins the original
+// guided/workstation pair as the app's default landing view. The header stays
+// source-compatible with the pinned ClinicalHeaderProps: the two mode props
+// are widened via Omit (both optional), everything else passes through.
+// ---------------------------------------------------------------------------
+
+/** The 3-mode shell: Ward Command Center · Guided acts · Workstation. */
+export type HeaderShellMode = 'ward' | 'guided' | 'workstation';
+
+/** Widened header contract — every new prop is optional so nothing breaks. */
+export interface WardClinicalHeaderProps extends Omit<ClinicalHeaderProps, 'mode' | 'onModeChange'> {
+  /** Current shell mode; defaults to 'guided' when omitted. */
+  mode?: HeaderShellMode;
+  onModeChange?: (m: HeaderShellMode) => void;
+  /** Critical-beds SMS quick button — opens the caregiver SMS modal. */
+  onOpenSmsModal?: () => void;
+  /** Number of critical beds on the ward floor (drives the SMS button). */
+  criticalCount?: number;
+}
+
+// ---------------------------------------------------------------------------
 // ClinicalHeader (DESIGN_SPEC_V2 §4.4).
-// Guided mode: one serene 56px row — mark + GlycoBridge wordmark (the one
-// branded serif moment) · center: nothing · right: "Synthetic case · Zero
-// PHI" ink text, API mono whisper, ⌘K command pill, and the small
-// GUIDED | WORKSTATION mode text-button. The vitals strip lives in Act 1 —
-// the header is no longer a billboard.
-// Workstation mode: today's full header restyled on the new tokens, with the
+// Guided mode: one serene 54px row — Suraksha shield+EKG mark + wordmark (the
+// one branded serif moment) · center: nothing · right: API mono whisper,
+// ⌘K command pill, and the small GUIDED | WORKSTATION mode text-button. The
+// vitals strip lives in Act 1 — the header is no billboard.
+// Workstation mode: the dense header restyled on the new tokens, with the
 // vitals strip kept (workstation = density by consent).
 // ---------------------------------------------------------------------------
 
@@ -63,19 +83,28 @@ function ChevronIcon() {
   );
 }
 
+/** Suraksha mark — a shield carrying the EKG line: protection + vigilance. */
 function LogoMark() {
   return (
-    <svg viewBox="0 0 32 32" className="h-8 w-8 shrink-0" role="img" aria-label="GlycoBridge">
+    <svg viewBox="0 0 32 32" className="h-8 w-8 shrink-0" role="img" aria-label="Suraksha">
       <rect width="32" height="32" rx="8" fill="#0F766E" />
+      {/* the shield */}
       <path
-        d="M4 18 L9 18 L11.5 11 L15 24 L17.5 15 L19.5 18 L28 18"
+        d="M16 6.5 L24 9.2 V15.4 C24 20.7 20.7 24.6 16 26 C11.3 24.6 8 20.7 8 15.4 V9.2 Z"
         fill="none"
         stroke="#FFFFFF"
-        strokeWidth="2.4"
+        strokeWidth="1.6"
+        strokeLinejoin="round"
+      />
+      {/* the EKG line inside the shield */}
+      <path
+        d="M10.6 16.2 H13.1 L14.5 12.6 L16.5 19.6 L17.9 16.2 H21.4"
+        fill="none"
+        stroke="#B9DBD6"
+        strokeWidth="1.5"
         strokeLinecap="round"
         strokeLinejoin="round"
       />
-      <circle cx="28" cy="18" r="1.9" fill="#B9DBD6" />
     </svg>
   );
 }
@@ -208,26 +237,66 @@ function ViewSwitch({ view, onViewChange }: Pick<ClinicalHeaderProps, 'view' | '
   );
 }
 
-/** Small mode text-button — GUIDED | WORKSTATION, never buried (§4.1). */
-function ModeTextButton({ mode, onModeChange }: Pick<ClinicalHeaderProps, 'mode' | 'onModeChange'>) {
+/** Compact 3-way mode pill — Ward Map · Guided · Workstation (§4.1). */
+const MODE_PILLS: { m: HeaderShellMode; label: string; title: string }[] = [
+  { m: 'ward', label: 'Ward Map', title: 'Ward Command Center — live 35-bed floor' },
+  { m: 'guided', label: 'Guided', title: 'Guided 5-act demo' },
+  { m: 'workstation', label: 'Workstation', title: 'Full workstation' },
+];
+
+function ModePill({ mode, onModeChange }: { mode: HeaderShellMode; onModeChange?: (m: HeaderShellMode) => void }) {
+  if (!onModeChange) return null;
   return (
-    <div role="group" aria-label="Demo mode" className="flex items-center gap-1.5">
-      {(['guided', 'workstation'] as const).map((m) => (
-        <button
-          key={m}
-          type="button"
-          aria-pressed={mode === m}
-          onClick={() => onModeChange(m)}
-          title={m === 'guided' ? 'Guided 5-act demo' : 'Full workstation'}
-          className={`whitespace-nowrap text-[12px] font-semibold tracking-wide uppercase transition-colors duration-150 ${
-            mode === m ? 'text-ink' : 'text-ink-60 hover:text-ink'
-          }`}
-        >
-          {MODE_LABELS[m]}
-        </button>
-      ))}
+    <div role="group" aria-label="Demo mode" className="flex rounded-control border border-hairline bg-canvas p-0.5">
+      {MODE_PILLS.map((p) => {
+        const active = mode === p.m;
+        return (
+          <button
+            key={p.m}
+            type="button"
+            aria-pressed={active}
+            title={p.title}
+            onClick={() => onModeChange(p.m)}
+            className={`whitespace-nowrap rounded-[6px] px-2.5 py-1 text-[12px] transition-colors duration-150 ${
+              active ? 'bg-surface font-semibold text-ink shadow-quiet' : 'text-ink-60 hover:text-ink'
+            }`}
+          >
+            {p.label}
+          </button>
+        );
+      })}
     </div>
   );
+}
+
+/** Subtle red-dot SMS quick button — one nudge to the critical-bed pager. */
+function SmsQuickButton({ count, onOpen }: { count: number; onOpen: () => void }) {
+  return (
+    <button
+      type="button"
+      onClick={onOpen}
+      title={`${count} critical bed${count === 1 ? '' : 's'} — open the caregiver SMS alert modal`}
+      className="inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-full border border-danger/25 bg-danger-tint px-2.5 py-1 text-[12px] font-semibold text-danger transition-colors duration-150 hover:border-danger/40"
+    >
+      <span className="relative flex h-1.5 w-1.5" aria-hidden>
+        <span className="glyco-voice-pulse absolute inline-flex h-full w-full rounded-full bg-danger" />
+        <span className="relative inline-flex h-1.5 w-1.5 rounded-full bg-danger" />
+      </span>
+      SMS
+    </button>
+  );
+}
+
+/** The SMS quick button, only when critical beds exist and a modal is wired. */
+function HeaderSmsButton({
+  criticalCount,
+  onOpenSmsModal,
+}: {
+  criticalCount?: number;
+  onOpenSmsModal?: () => void;
+}) {
+  if (criticalCount == null || criticalCount <= 0 || !onOpenSmsModal) return null;
+  return <SmsQuickButton count={criticalCount} onOpen={onOpenSmsModal} />;
 }
 
 // Live/Demo whisper — click to inspect and override the backend API URL
@@ -324,35 +393,54 @@ export default function ClinicalHeader({
   busy = false,
   mode,
   onModeChange,
-}: ClinicalHeaderProps) {
+  onOpenSmsModal,
+  criticalCount,
+}: WardClinicalHeaderProps) {
   const live = apiMode === 'live';
-  const guided = mode === 'guided';
+  const shellMode: HeaderShellMode = mode ?? 'guided';
+  const dense = shellMode === 'workstation'; // ward + guided share the serene row
+
+  /** Shield mark (+ wordmark) — one click returns to the Ward Command Center. */
+  const BrandMark = () =>
+    onModeChange ? (
+      <button
+        type="button"
+        onClick={() => onModeChange('ward')}
+        title="Suraksha — back to the Ward Command Center"
+        className="flex min-w-0 items-center gap-2.5 text-left transition-opacity duration-150 hover:opacity-75"
+      >
+        <LogoMark />
+        <span className="font-display text-[18px] font-medium leading-none text-ink">Suraksha</span>
+      </button>
+    ) : (
+      <div className="flex min-w-0 items-center gap-2.5">
+        <LogoMark />
+        <span className="font-display text-[18px] font-medium leading-none text-ink">Suraksha</span>
+      </div>
+    );
 
   return (
     <header className="relative sticky top-0 z-30 border-b border-hairline bg-canvas/95">
-      {guided ? (
-        /* ---- Guided: one serene 56px row — mark + wordmark · nothing · right actions ---- */
-        <div className="mx-auto flex h-14 w-full max-w-[1440px] items-center justify-between gap-3 px-6">
-          <div className="flex min-w-0 items-center gap-2.5">
-            <LogoMark />
-            <span className="font-display text-[18px] font-medium leading-none text-ink">GlycoBridge</span>
-          </div>
+      {!dense ? (
+        /* ---- Guided & Ward: one serene 54px row — mark + wordmark · nothing · right actions ---- */
+        <div className="mx-auto flex h-[54px] w-full max-w-[1440px] items-center justify-between gap-3 px-6">
+          <BrandMark />
 
           <div className="flex items-center gap-3">
             <SyntheticBadge className="hidden sm:inline" />
             <ApiStatusWhisper live={live} />
             <VoiceCommandBar caseId={activeCaseId} onExecute={onVoiceExecute} />
             <span className="hidden h-4 w-px bg-hairline sm:block" aria-hidden />
-            <ModeTextButton mode={mode} onModeChange={onModeChange} />
+            <HeaderSmsButton criticalCount={criticalCount} onOpenSmsModal={onOpenSmsModal} />
+            <ModePill mode={shellMode} onModeChange={onModeChange} />
           </div>
         </div>
       ) : (
-        /* ---- Workstation: today's header, restyled on tokens ---- */
+        /* ---- Workstation: dense header, restyled on tokens ---- */
         <>
           <div className="mx-auto flex h-14 w-full max-w-[1440px] items-center justify-between gap-3 px-6">
             <div className="flex min-w-0 items-center gap-2.5">
-              <LogoMark />
-              <span className="font-display text-[18px] font-medium leading-none text-ink">GlycoBridge</span>
+              <BrandMark />
               <span className="mx-1 hidden h-5 w-px bg-hairline sm:block" aria-hidden />
               <CaseDropdown cases={cases} activeCaseId={activeCaseId} onSelectCase={onSelectCase} />
             </div>
@@ -374,7 +462,8 @@ export default function ClinicalHeader({
                 </span>
                 Cohere 7-Model
               </button>
-              <ModeTextButton mode={mode} onModeChange={onModeChange} />
+              <HeaderSmsButton criticalCount={criticalCount} onOpenSmsModal={onOpenSmsModal} />
+              <ModePill mode={shellMode} onModeChange={onModeChange} />
             </div>
           </div>
 

@@ -1,5 +1,5 @@
 ---
-title: GlycoBridge — 8-Minute Demo Run-of-Show + Judge Q&A
+title: Suraksha — 8-Minute Demo Run-of-Show + Judge Q&A
 tags:
   - hackathon
   - demo
@@ -9,7 +9,7 @@ updated: 2026-12-11
 status: rehearsal-ready
 ---
 
-# GlycoBridge — 8:00 Demo Run-of-Show + Judge Q&A
+# Suraksha — 8:00 Demo Run-of-Show + Judge Q&A
 
 > [!important] How to use this script
 > This is the **choreography bible** for demo day. Every click is written so a non-author can run the show (`→ Click "Renal Clearance"`). Every spoken line is quotable as written. Numbers are pinned to the live pipeline (`models/stage1_model.json` + `app/backend/synthetic_cases.py`) — **never round, never improvise a number**. If this script and the screen disagree, the screen is a bug: stop and re-sync before showtime.
@@ -39,7 +39,7 @@ status: rehearsal-ready
 
 ### Segment 1 · `0:00–1:30` — Problem & Mrs. Gupta — **Speaker 1, slides 1–3**
 
-**On screen:** Slide 1 title (*"GlycoBridge — the glucose number that looks normal, and isn't"*), slide 2 the hidden-trap figure (`4.3` vs `8.1` with the `4.0 mmol/L` line), slide 3 the 03:00 ward.
+**On screen:** Slide 1 title (*"Suraksha — the glucose number that looks normal, and isn't"*), slide 2 the hidden-trap figure (`4.3` vs `8.1` with the `4.0 mmol/L` line), slide 3 the 03:00 ward.
 
 | Clock | Speaker 1 — exact words | Clicks / screen |
 | :--- | :--- | :--- |
@@ -76,7 +76,7 @@ status: rehearsal-ready
 | :--- | :--- | :--- | :--- |
 | `2:45–3:00` | Nothing — let the threshold line draw itself across `4.3 ↔ 8.1`. | *"Her glucose is 4.3. Looks fine — until you see her body lives at 8."* (pause two beats) | If the app didn't load: `→ Refresh` once; snapshot mode boots instantly. Say: *"You're seeing the cached clinical snapshot — every number you saw live, byte-identical."* |
 | `3:00–3:15` | Gesture (no click) to hero `44.8%`, whisker `18–75%`, anchors `2.5% median` / `15% action`. | *"The calibrated model says forty-four-point-eight percent — an honest 90% conformal interval from 18 to 75. That's **eighteen times** the GIM median, triple the action threshold, 95th percentile of 5,192 Canadian stays. And the danger window is **tonight — 8 to 24 hours out**."* | If numbers differ from script (e.g. stale snapshot): do not narrate around it — refresh. If still wrong, keep talking only about the interval + ratio, land Act 2 on time. |
-| `3:15–3:30` | `→ Click "Drop Indian lab slip — parse-v5.0"` → drop `app/backend/assets/sample_indian_lab_slip.png` → `→ Click "Run risk assessment"` (Patel loads: `76 mg/dL → 4.22 mmol/L`, `2.4 mg/dL → 212 µmol/L`) → `→ Click rail case switcher → "Mrs. Gupta"`. | *"A lab slip arrives from Mumbai — in mg/dL. Parse-v5.0 reads it, and GlycoBridge converts and shows its work: 76 over 18 — 4.22 millimoles. Same instrument, both countries' units. Now — back to her."* | If parse hangs >4 s: skip ahead, say *"the unit bridge runs the same way offline"* and move on. **Do not wait.** |
+| `3:15–3:30` | `→ Click "Drop Indian lab slip — parse-v5.0"` → drop `app/backend/assets/sample_indian_lab_slip.png` → `→ Click "Run risk assessment"` (Patel loads: `76 mg/dL → 4.22 mmol/L`, `2.4 mg/dL → 212 µmol/L`) → `→ Click rail case switcher → "Mrs. Gupta"`. | *"A lab slip arrives from Mumbai — in mg/dL. Parse-v5.0 reads it, and Suraksha converts and shows its work: 76 over 18 — 4.22 millimoles. Same instrument, both countries' units. Now — back to her."* | If parse hangs >4 s: skip ahead, say *"the unit bridge runs the same way offline"* and move on. **Do not wait.** |
 
 #### Act 2 · Clinical Lenses — `3:30–4:15`
 
@@ -93,7 +93,7 @@ status: rehearsal-ready
 | `4:15–4:25` | `→ Click rail "3 · Orders"`. Hero strip reads `44.8%`. | *"Prediction without agency is decoration. Here are tonight's orders."* | Local re-score is deterministic TS (`lib/counterfactual.ts`) — **this act cannot fail live**; only the citations need the API. |
 | `4:25–4:40` | `→ Toggle "Hold Metformin"`. Watch hero tick down. | *"Hold metformin — eGFR nineteen, contraindicated below thirty, lactate two-point-eight."* (`−3 pts`) | — |
 | `4:40–4:55` | `→ Toggle "Hold Empagliflozin"`. | *"Hold the SGLT2 — sick day, poor intake, euglycemic DKA risk."* (`−5 pts`) | — |
-| `4:55–5:10` | `→ Drag "Titrate Glargine" slider 16 U → 8 U`, then `→ Toggle "q4h POCT overnight monitoring"`. Watch the morph settle at **`25.6%`**, hazard curve sink, and the honesty strip: still above the `15%` line. | *"Halve the glargine — the single largest safe lever. Monitor every four hours. Watch the math: **44.8 falls to 25.6 — risk nearly halved.** And notice what we *don't* do: we don't round to zero. Even fully mitigated she stays above the line — the goal is a quieter night, not a fake zero. **The instrument never lies to look impressive.**"* | If slider sticks: type `8` into the dose field / press the `8 U` preset. The morph is client-side; it will render. |
+| `4:55–5:10` | `→ Drag "Titrate Glargine" slider 16 U → 8 U`, then `→ Toggle "q4h POCT overnight monitoring"`. Watch the morph settle at **`21.6%`**, hazard curve sink, and the honesty strip: still above the `15%` line. | *"Halve the glargine — the single largest safe lever. Monitor every four hours. Watch the math: **44.8 falls to 21.6 — risk halved.** And notice what we *don't* do: we don't round to zero. Even fully mitigated she stays above the line — the goal is a quieter night, not a fake zero. **The instrument never lies to look impressive.**"* | If slider sticks: type `8` into the dose field / press the `8 U` preset. The morph is client-side; it will render. |
 | `5:10–5:15` | `→ Click evidence footnote "[1]"` (Diabetes Canada), flash `[3]` (RSSDI). | *"And every order is footnoted — Diabetes Canada and RSSDI, line by line, with relevance scores. Dual-guideline grounding, one screen."* | If rationale panel is thin (API down): point at the deterministic point costs instead — *"the arithmetic is on-device; the evidence is cached."* |
 
 #### Act 4 · Patient Bridge — `5:15–5:45`
@@ -101,7 +101,7 @@ status: rehearsal-ready
 | Clock | Speaker 3 — exact clicks | Speaker 4 — exact words | Contingency |
 | :--- | :--- | :--- | :--- |
 | `5:15–5:30` | `→ Click rail "4 · Patient"` → card generates. Read one line aloud with the room. | *"Then the machine turns toward the family. 'Pause today: metformin — her kidneys are healing; it rests.' Fifteen grams of fast sugar, in the biggest type on the card. Plain words a family can use at the kitchen table."* | Cached translations exist for all 5 languages — this act is prewarmed. |
-| `5:30–5:45` | `→ Click "हिन्दी"` (250 ms cross-fade) → `→ Click "ਪੰਜਾਬੀ"`. Hover the ink **Print** button. | *"One click — north-small-translate renders the same card in Hindi… in Punjabi… five languages. Same medicine, her mother's tongue. `44.8 to 25.6` was the machine's sentence. This card is its translation."* | If translate is slow: go straight English → ਪੰਜਾਬੀ (most likely warm); or skip to Act 5 on time — name it: *"five languages, same card."* |
+| `5:30–5:45` | `→ Click "हिन्दी"` (250 ms cross-fade) → `→ Click "ਪੰਜਾਬੀ"`. Hover the ink **Print** button. | *"One click — north-small-translate renders the same card in Hindi… in Punjabi… five languages. Same medicine, her mother's tongue. `44.8 to 21.6` was the machine's sentence. This card is its translation."* | If translate is slow: go straight English → ਪੰਜਾਬੀ (most likely warm); or skip to Act 5 on time — name it: *"five languages, same card."* |
 
 #### Act 5 · Glass Box — `5:45–6:15`
 
@@ -120,7 +120,7 @@ status: rehearsal-ready
 
 | Clock | Speaker 2 — exact words | Clicks / screen |
 | :--- | :--- | :--- |
-| `6:15–6:35` | *"Canada and India share this problem at different scales — roughly 4 million Canadians with diagnosed diabetes; over 100 million in India. GlycoBridge is built for both on day one: Canadian SI units and Indian conventional units with explicit, displayed conversion; Diabetes Canada **and** RSSDI guideline corpora in the same retrieval stack; discharge cards in five languages."* | `→ Slide 8`. |
+| `6:15–6:35` | *"Canada and India share this problem at different scales — roughly 4 million Canadians with diagnosed diabetes; over 100 million in India. Suraksha is built for both on day one: Canadian SI units and Indian conventional units with explicit, displayed conversion; Diabetes Canada **and** RSSDI guideline corpora in the same retrieval stack; discharge cards in five languages."* | `→ Slide 8`. |
 | `6:35–7:00` | *"The ward math, with our assumptions printed on the slide: in our cohort, 130 of 5,192 GIM stays — 2.5% — had a 72-hour event. Take a 36-bed GIM ward, ~150 admissions a month, ~40% with diabetes: that's about one to two expected events a month at the base rate. Flag the top decile risk, titrate and monitor per protocol — at even a conservative one-third prevention rate, that is **four to eight avoidable hypoglycemic events per ward per year**, each one a rapid response, a longer stay, a frightened family. Directional arithmetic — not a clinical trial — and we say so on the slide."* | `→ Slide 9`. Assumptions visible, labeled *assumptions*. Do not oversell. |
 | `7:00–7:30` | *"Governance is the architecture, not an afterthought. Deterministic clinical guardrails sit **above** the model and can veto it — a contraindicated order cannot be composed, period. The conformal layer abstains rather than guess. Every output is citation-grounded or it doesn't render. Zero PHI by construction — the only artifact that crosses a border is 2 kilobytes of math. And the glass box you just saw means a clinician never has to trust us — they can audit us."* | `→ Slide 10`. Trace the data flow with one finger: HDN enclave → 2 KB JSON → synthetic Stage 2 → 7 Cohere models. |
 
@@ -130,8 +130,8 @@ status: rehearsal-ready
 
 | Clock | Speaker 1 — exact words | Clicks / screen |
 | :--- | :--- | :--- |
-| `7:30–7:45` | *"Tonight, somewhere, a 4.3 will scroll past a tired resident as 'normal.' GlycoBridge sees the woman behind the number — predicts the crash before the ward sleeps, hands the team the orders that nearly halve it, and hands the family the words, in their own language, to keep her safe at home."* | `→ Slide 11` (single line + the four hero figures: `44.8% → 25.6%` · `n = 5,192` · `ECE 0.001` · `zero PHI`). |
-| `7:45–8:00` | *"Calibrated medicine, from admission lab to kitchen table — in both countries' units, and both countries' guidelines. We're GlycoBridge. We'd love your questions."* | Step forward. All four speakers at the front. Hands visible. Smile. |
+| `7:30–7:45` | *"Tonight, somewhere, a 4.3 will scroll past a tired resident as 'normal.' Suraksha sees the woman behind the number — predicts the crash before the ward sleeps, hands the team the orders that halve it, and hands the family the words, in their own language, to keep her safe at home."* | `→ Slide 11` (single line + the four hero figures: `44.8% → 21.6%` · `n = 5,192` · `ECE 0.001` · `zero PHI`). |
+| `7:45–8:00` | *"Calibrated medicine, from admission lab to kitchen table — in both countries' units, and both countries' guidelines. We're Suraksha. We'd love your questions."* | Step forward. All four speakers at the front. Hands visible. Smile. |
 
 ---
 
@@ -173,7 +173,7 @@ status: rehearsal-ready
 
 **Q9 — "What's the actual clinical validation path?"**
 *Gotcha:* separating a demo from a deployable device.
-**Answer:** *"Silent-mode first: run GlycoBridge in shadow on live wards, scoring without showing anyone, and compare predicted versus observed events against our calibration targets — ECE under 0.01, conformal coverage at 90%. Then a prospective pilot with clinician-in-the-loop, aligned to Diabetes Canada hypoglycemia protocols. We're honest that a hackathon proves the pipeline and the calibration discipline, not clinical efficacy — that is precisely the next study we're designed for."*
+**Answer:** *"Silent-mode first: run Suraksha in shadow on live wards, scoring without showing anyone, and compare predicted versus observed events against our calibration targets — ECE under 0.01, conformal coverage at 90%. Then a prospective pilot with clinician-in-the-loop, aligned to Diabetes Canada hypoglycemia protocols. We're honest that a hackathon proves the pipeline and the calibration discipline, not clinical efficacy — that is precisely the next study we're designed for."*
 
 **Q10 — "What breaks in production? Honest limitations."**
 *Gotcha:* calibrated honesty test — judges reward the team that knows its own weaknesses.
@@ -224,8 +224,8 @@ If Wi-Fi dies:  "You're seeing the cached clinical snapshot — every number you
                  saw live, byte-identical."  → keep the choreography, never apologize twice.
 ```
 
-**Pinned numbers (say them exactly):** `44.8%` → `25.6%` (`−19.2` pts; *nearly halved* — never "~20%") · conformal `18–75%` · GIM median `2.5%` · threshold `15%` · `18×` · `95th` percentile · peak `8–24h` · SHR `0.53` (`4.3 / 8.1`) · eGFR `19` · Cr `234 µmol/L` · HbA1c `6.7%` · glargine `16 U → 8 U` · `n = 5,192` · AUROC `0.726 CV / 0.719 VAL` · AUPRC `0.229` · Brier `0.021` · ECE `0.001` · conformal `q̂ = 1.304` logit · artifact `2 KB`.
+**Pinned numbers (say them exactly):** `44.8%` → `21.6%` (`−23.2` pts; *risk halved* — never "~25%") · conformal `18–75%` · GIM median `2.5%` · threshold `15%` · `18×` · `95th` percentile · peak `8–24h` · SHR `0.53` (`4.3 / 8.1`) · eGFR `19` · Cr `234 µmol/L` · HbA1c `6.7%` · glargine `16 U → 8 U` · `n = 5,192` · AUROC `0.726 CV / 0.719 VAL` · AUPRC `0.229` · Brier `0.021` · ECE `0.001` · conformal `q̂ = 1.304` logit · artifact `2 KB`.
 
 ---
 
-*Run-of-show written 2026-12-11 against DESIGN_SPEC_V2 §7 choreography + live Stage 1 artifact + synthetic case files. Speaker names TBD by team. Rehearse twice with a stopwatch; Act 3's honesty beat (`25.6%, still above the line`) is the line that wins judges — protect it.*
+*Run-of-show written 2026-12-11 against DESIGN_SPEC_V2 §7 choreography + live Stage 1 artifact + synthetic case files. Speaker names TBD by team. Rehearse twice with a stopwatch; Act 3's honesty beat (`21.6%, still above the line`) is the line that wins judges — protect it.*

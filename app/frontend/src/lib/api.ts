@@ -1,8 +1,8 @@
 // ---------------------------------------------------------------------------
-// GlycoBridge API client. Every call tries the live FastAPI backend
-// (VITE_API_URL, default http://localhost:8000) and silently falls back to the
-// cached demo snapshot, returning the mode so the header pill can show
-// "Live Cohere API" vs "Demo Snapshot".
+// Suraksha (formerly GlycoBridge) API client. Every call tries the live
+// FastAPI backend (VITE_API_URL, default http://localhost:8000) and silently
+// falls back to the cached demo snapshot, returning the mode so the header
+// pill can show "Live Cohere API" vs "Demo Snapshot".
 // ---------------------------------------------------------------------------
 
 import {
@@ -13,9 +13,11 @@ import {
   fallbackCounterfactualRationale,
   fallbackDischarge,
   fallbackHealth,
+  fallbackIntakePipeline,
   fallbackSlip,
   fallbackTranscripts,
 } from '../data/fallbackData';
+import { FALLBACK_WARD_FLOOR } from '../data/wardData';
 import type {
   Analysis,
   ApiMode,
@@ -26,19 +28,26 @@ import type {
   DischargeContent,
   DischargeLanguage,
   HealthInfo,
+  IntakePipelineResult,
   Interventions,
   ParsedSlip,
   ReasoningAudit,
   RerankLens,
   RerankResult,
   ShapDriver,
+  SmsAlertRequest,
+  SmsAlertResult,
   Transcript,
+  WardFloorResponse,
+  WardId,
   VoiceAction,
   VoiceCommandResult,
 } from '../types';
 import { localRerankDrivers, localVoiceResult } from './voice';
 
-const API_URL_STORAGE_KEY = 'glycobridge.api-url';
+// Rebrand-safe storage: the Suraksha key wins; the legacy GlycoBridge key is
+// still honored so existing judge-side overrides keep working (P2 migration).
+const API_URL_STORAGE_KEYS = ['suraksha.api-url', 'glycobridge.api-url'] as const;
 const LOCAL_API_URL = 'http://localhost:8000';
 
 /** Trim trailing slashes so `${base}${path}` never yields `//api/...`. */
@@ -78,8 +87,10 @@ const DEFAULT_API_URL = ((): string => {
  */
 export function getApiBaseUrl(): string {
   try {
-    const override = localStorage.getItem(API_URL_STORAGE_KEY)?.trim();
-    if (override) return trimTrailingSlashes(override);
+    for (const key of API_URL_STORAGE_KEYS) {
+      const override = localStorage.getItem(key)?.trim();
+      if (override) return trimTrailingSlashes(override);
+    }
   } catch {
     // storage unavailable — fall through to the compiled default
   }
@@ -88,8 +99,10 @@ export function getApiBaseUrl(): string {
 
 export function setApiBaseUrl(url: string | null): void {
   try {
-    if (url && url.trim()) localStorage.setItem(API_URL_STORAGE_KEY, url.trim());
-    else localStorage.removeItem(API_URL_STORAGE_KEY);
+    const [primary, ...legacy] = API_URL_STORAGE_KEYS;
+    for (const key of legacy) localStorage.removeItem(key);
+    if (url && url.trim()) localStorage.setItem(primary, url.trim());
+    else localStorage.removeItem(primary);
   } catch {
     // storage unavailable — fall back to the compiled default silently
   }
@@ -108,6 +121,36 @@ export function normalizeCaseId(id: string): string {
 export function findCase(cases: CaseSummary[], id: string): CaseSummary | undefined {
   const norm = normalizeCaseId(id);
   return cases.find((c) => normalizeCaseId(c.case_id) === norm);
+}
+
+/**
+ * Demo-snapshot lookup by any case-id spelling (P0-3 / P2-7) — canonical
+ * 'mrs-gupta' and short 'gupta' both resolve, and never silently fall
+ * through to Mrs. Gupta's record for another patient.
+ */
+function fallbackAnalysisFor(caseId: string): Analysis {
+  return fallbackAnalyses[normalizeCaseId(caseId)] ?? fallbackAnalyses.gupta;
+}
+
+/** Static zero-PHI page PNGs bundled with the SPA (public/assets). */
+const INTAKE_LOCAL_PAGE_IMAGES: Record<number, string> = {
+  5: '/assets/mrs_gupta_note_p5.png',
+  6: '/assets/mrs_gupta_note_p6.png',
+  7: '/assets/mrs_gupta_note_p7.png',
+};
+
+/**
+ * Resolve one intake page image URL (Act 0). The live backend serves page
+ * renders at relative `/api/assets/...` paths — anchor those to the API base
+ * so the Vite/Firebase SPA loads them from the backend origin. Anything else
+ * already addressable stays as-is; a missing URL falls back to the bundled
+ * static PNG for that page (demo mode always renders the bundled PNGs).
+ */
+function resolveIntakeImageUrl(url: string | undefined, pageNumber: number): string {
+  if (typeof url === 'string' && /^(https?:)?\/\//i.test(url)) return url;
+  if (typeof url === 'string' && url.startsWith('/api/assets/')) return `${getApiBaseUrl()}${url}`;
+  if (typeof url === 'string' && url.startsWith('/')) return url;
+  return INTAKE_LOCAL_PAGE_IMAGES[pageNumber] ?? INTAKE_LOCAL_PAGE_IMAGES[5];
 }
 
 export interface ApiResult<T> {
@@ -141,6 +184,51 @@ const jsonInit = (body: unknown): RequestInit => ({
   body: JSON.stringify(body ?? {}),
 });
 
+/** Filter the full 35-bed fallback floor down to one ward (demo-mode parity
+ *  with the live `?ward=` query). */
+function filterWardFloor(floor: WardFloorResponse, ward: Exclude<WardId, 'all'>): WardFloorResponse {
+  const beds = floor.beds.filter((b) => b.ward === ward);
+  return {
+    wards: floor.wards.filter((w) => w.id === ward),
+    beds,
+    counts: {
+      total: beds.length,
+      critical: beds.filter((b) => b.risk_tier === 'critical').length,
+      severe: beds.filter((b) => b.risk_tier === 'severe').length,
+      moderate: beds.filter((b) => b.risk_tier === 'moderate').length,
+      low: beds.filter((b) => b.risk_tier === 'low').length,
+    },
+  };
+}
+
+/** Offline SMS fallback — compose the caregiver nudge locally and stamp it
+ *  `simulated` so the UI can honestly show nothing was actually sent. */
+function simulateSmsAlert(req: SmsAlertRequest): SmsAlertResult {
+  const who = req.patient_label ?? req.bed_id ?? 'patient';
+  const where = [req.room, req.ward].filter(Boolean).join(' · ');
+  const pct = Math.round(req.probability_72h * 100);
+  const body = [
+    `Suraksha Care Alert — ${who}${where ? ` (${where})` : ''}.`,
+    `The care team estimates a ${pct}% chance of low blood sugar within the next 72 hours.`,
+    req.poc_interval
+      ? `Check finger-prick glucose ${req.poc_interval.replace(/^q/, 'every ')}.`
+      : 'Check finger-prick glucose as the care team advises.',
+    req.custom_note ? `Note: ${req.custom_note}` : '',
+    'If a reading is below 4.0 mmol/L, give 15 g of fast sugar and recheck in 15 minutes.',
+  ]
+    .filter(Boolean)
+    .join(' ');
+  return {
+    status: 'simulated',
+    provider: 'simulated',
+    message_id: `sim-${Date.now().toString(36)}-${Math.floor(Math.random() * 1e6).toString(36)}`,
+    to_phone: req.to_phone,
+    body,
+    sent_at: new Date().toISOString(),
+    detail: 'Backend offline — alert simulated locally; nothing was sent.',
+  };
+}
+
 export const api = {
   health(): Promise<ApiResult<HealthInfo>> {
     return withFallback(() => tryJson('/api/health') as Promise<HealthInfo>, () => fallbackHealth);
@@ -157,10 +245,18 @@ export const api = {
     return withFallback(
       () =>
         tryJson('/api/analyze-note', jsonInit({ case_id: caseId, note_text: noteText, force_refresh: forceRefresh })) as Promise<Analysis>,
-      () => fallbackAnalyses[caseId] ?? fallbackAnalyses.gupta,
+      () => fallbackAnalysisFor(caseId),
     );
   },
 
+  /**
+   * POST /api/counterfactual — Stage 1 re-score + Command A cited rationale
+   * (P0-1). The backend returns the rationale citations under
+   * `rationale_citations` (never a plain `citations` key) — accept both. The
+   * local template is used ONLY when the server returns no rationale string
+   * or the request itself fails, and `mode: 'live'` is stamped ONLY when the
+   * server rationale is actually rendered (P2-9).
+   */
   async counterfactual(
     analysis: Analysis,
     interventions: Interventions,
@@ -173,13 +269,38 @@ export const api = {
     try {
       const data = (await tryJson(
         '/api/counterfactual',
-        jsonInit({ base_features: analysis, interventions, synthesize_rationale: true }),
+        jsonInit({
+          case_id: analysis.case_id,
+          base_features: analysis,
+          interventions,
+          synthesize_rationale: true,
+        }),
         25000,
-      )) as { probability: number; delta_pts: number; rationale?: string; citations?: Citation[] };
-      if (typeof data.rationale === 'string' && Array.isArray(data.citations)) {
-        return { data: { probability: data.probability, delta_pts: data.delta_pts, rationale: data.rationale, citations: data.citations }, mode: 'live' };
+      )) as {
+        probability?: number;
+        delta_pts?: number;
+        rationale?: string;
+        rationale_citations?: Citation[];
+        citations?: Citation[];
+      };
+      if (typeof data.rationale === 'string') {
+        const citations = Array.isArray(data.rationale_citations)
+          ? data.rationale_citations
+          : Array.isArray(data.citations)
+            ? data.citations
+            : [];
+        return {
+          data: {
+            probability: typeof data.probability === 'number' ? data.probability : cf.probability,
+            delta_pts: typeof data.delta_pts === 'number' ? data.delta_pts : cf.delta_pts,
+            rationale: data.rationale,
+            citations,
+          },
+          mode: 'live',
+        };
       }
-      return { data: fallback(), mode: 'live' };
+      // Server answered without a usable rationale — local template, honestly.
+      return { data: fallback(), mode: 'demo' };
     } catch {
       return { data: fallback(), mode: 'demo' };
     }
@@ -188,7 +309,7 @@ export const api = {
   reasoningAudit(caseId: string): Promise<ApiResult<ReasoningAudit>> {
     return withFallback(
       () => tryJson('/api/reasoning-audit', jsonInit({ case_id: caseId })) as Promise<ReasoningAudit>,
-      () => fallbackAudit[caseId] ?? fallbackAudit.gupta,
+      () => fallbackAudit[normalizeCaseId(caseId)] ?? fallbackAudit.gupta,
     );
   },
 
@@ -202,6 +323,48 @@ export const api = {
       const form = new FormData();
       form.append('file', file);
       return (await tryJson('/api/parse-document', { method: 'POST', body: form }, 30000)) as ParsedSlip;
+    };
+    return withFallback(live, fallback);
+  },
+
+  /**
+   * POST /api/intake-admission-pdf (Guided Act 0) — the live intake &
+   * parsing pipeline over Mrs. Gupta's 3-page challenge admission note:
+   * document → parse-v5.0 → SI feature vector → Stage 1.
+   *
+   * Without a `file` the JSON body `{preset: 'mrs_gupta_pdf', force_live}`
+   * replays the pinned challenge PDF server-side; with a `file` the PDF or
+   * image uploads as FormData so ANY real document can be parsed live when
+   * a judge asks. Offline, the zero-PHI snapshot replays the same pipeline
+   * (mode 'fallback') over the bundled page PNGs.
+   */
+  intakeAdmissionPdf(options: { file?: File; forceLive?: boolean } = {}): Promise<ApiResult<IntakePipelineResult>> {
+    const { file, forceLive = false } = options;
+    const fallback = (): IntakePipelineResult => ({ ...fallbackIntakePipeline, mode: 'fallback' });
+    const live = async (): Promise<IntakePipelineResult> => {
+      const init: RequestInit = file
+        ? {
+            method: 'POST',
+            body: (() => {
+              const form = new FormData();
+              form.append('file', file);
+              if (forceLive) form.append('force_live', 'true');
+              return form;
+            })(),
+          }
+        : jsonInit({ preset: 'mrs_gupta_pdf', force_live: forceLive });
+      const raw = (await tryJson('/api/intake-admission-pdf', init, 45000)) as Partial<IntakePipelineResult> & {
+        mode?: unknown;
+      };
+      if (!Array.isArray(raw.pages) || raw.pages.length === 0) throw new Error('intake: no pages');
+      const pages = raw.pages.map((p) => ({ ...p, image_url: resolveIntakeImageUrl(p.image_url, p.page_number) }));
+      return {
+        ...fallbackIntakePipeline, // optional fields default to the verified snapshot
+        ...raw,
+        pages,
+        // Stamp the backend's own liveness honestly (live | cached).
+        mode: raw.mode === 'cached' ? 'cached' : 'live',
+      };
     };
     return withFallback(live, fallback);
   },
@@ -224,11 +387,23 @@ export const api = {
     return withFallback(live, () => fallbackTranscripts[language] ?? fallbackTranscripts.en);
   },
 
-  translateDischarge(caseId: string, language: DischargeLanguage): Promise<ApiResult<DischargeContent>> {
+  /**
+   * POST /api/translate-discharge (P0-3). The live request carries the LIVE
+   * analysis (never a stale snapshot of the wrong patient) — pass the active
+   * case's `Analysis` via `liveAnalysis`; otherwise the normalized
+   * demo-snapshot record of THIS case is sent, never silently Mrs. Gupta's
+   * (P2-7).
+   */
+  translateDischarge(
+    caseId: string,
+    language: DischargeLanguage,
+    liveAnalysis?: Analysis,
+  ): Promise<ApiResult<DischargeContent>> {
+    const key = normalizeCaseId(caseId);
     const fallback = () =>
-      fallbackDischarge[caseId]?.[language] ?? fallbackDischarge[caseId]?.en ?? fallbackDischarge.gupta.en!;
+      fallbackDischarge[key]?.[language] ?? fallbackDischarge[key]?.en ?? fallbackDischarge.gupta.en!;
     const live = async () => {
-      const a = fallbackAnalyses[caseId] ?? fallbackAnalyses.gupta;
+      const a = liveAnalysis ?? fallbackAnalysisFor(caseId);
       const data = (await tryJson(
         '/api/translate-discharge',
         jsonInit({ case_id: caseId, features: a, assessment_summary: a.assessment_summary, target_language: language }),
@@ -239,10 +414,12 @@ export const api = {
     return withFallback(live, fallback);
   },
 
-  askClinical(question: string, caseId: string): Promise<ApiResult<ClinicalAnswer>> {
-    const fallback = () => fallbackClinicalAnswer(question, caseId);
+  /** POST /api/ask-clinical — grounded Q&A; live analysis beats the snapshot. */
+  askClinical(question: string, caseId: string, liveAnalysis?: Analysis): Promise<ApiResult<ClinicalAnswer>> {
+    const key = normalizeCaseId(caseId);
+    const fallback = () => fallbackClinicalAnswer(question, key);
     const live = async () => {
-      const a = fallbackAnalyses[caseId] ?? fallbackAnalyses.gupta;
+      const a = liveAnalysis ?? fallbackAnalysisFor(caseId);
       return (await tryJson(
         '/api/ask-clinical',
         jsonInit({ question, case_id: caseId, features: a, assessment_summary: a.assessment_summary }),
@@ -269,7 +446,7 @@ export const api = {
         '/api/voice-command',
         jsonInit(body),
         20000,
-      )) as VoiceCommandResult & { actions?: unknown; models_used?: unknown };
+      )) as VoiceCommandResult & { actions?: unknown; models_used?: unknown; mode?: unknown };
       // Defensive normalize: translate the backend's {type, payload} plan
       // (and any flat legacy shape) into our exact VoiceAction union.
       const actions = normalizeVoiceActions(raw.actions);
@@ -284,6 +461,8 @@ export const api = {
         transcript: typeof raw.transcript === 'string' && raw.transcript ? raw.transcript : transcript,
         actions: routedLocally ? fallback().actions : actions,
         models,
+        // P2-9: the backend reports its own liveness ('live'|'cached'|'fallback').
+        backend_mode: typeof raw.mode === 'string' ? (raw.mode as string) : undefined,
         mode: routedLocally ? 'demo' : 'live',
       };
     };
@@ -292,26 +471,111 @@ export const api = {
 
   /**
    * POST /api/rerank-drivers — rerank-v5.0-pro dynamic driver ordering for a
-   * clinical lens. Instant local semantic fallback keeps Demo Snapshot fully
-   * interactive.
+   * clinical lens (P0-2). ShapDriver is mapped onto the backend's
+   * RerankDriverInput schema (extra keys are silently dropped there, so the
+   * mapping must be exact), and the response's `ordered_drivers` array — not
+   * `order` — carries the result plus backend `mode` ('live'|'cached'|
+   * 'fallback') and per-driver `rank_delta` for the act's rank-shift chips.
+   * The instant local semantic fallback keeps Demo Snapshot fully
+   * interactive; when it is used the result is honestly stamped 'demo' (P2-9).
    */
-  rerankDrivers(
+  async rerankDrivers(
     caseId: string,
     lens: RerankLens,
     drivers: ShapDriver[],
     query?: string,
   ): Promise<ApiResult<RerankResult>> {
     const fallback = () => localRerankDrivers(drivers, lens, query);
-    const live = async () => {
+    try {
       const raw = (await tryJson(
         '/api/rerank-drivers',
-        jsonInit({ case_id: caseId, lens, query: query ?? null, drivers }),
+        jsonInit({
+          case_id: caseId,
+          // Frontend 'ml' (SHAP default view) maps to backend lens 'shap'.
+          lens: lens === 'ml' ? 'shap' : lens,
+          query: query ?? null,
+          // ShapDriver -> RerankDriverInput (schemas.py): unknown keys would
+          // be ignored server-side and rank on zero-valued documents.
+          drivers: drivers.map((d) => ({
+            feature: d.feature,
+            value: Number.parseFloat(String(d.value_si)) || 0,
+            unit: d.unit,
+            reference: d.cohort_ref,
+            shap: d.contribution,
+            modifiable: d.modifiable,
+          })),
+        }),
         15000,
-      )) as RerankResult;
-      if (Array.isArray(raw.order) && raw.order.length > 0) return { ...raw, lens, model: raw.model || 'rerank-v5.0-pro' };
-      return fallback();
+      )) as {
+        model?: string;
+        mode?: string;
+        ordered_drivers?: Array<{
+          feature?: string;
+          rerank_score?: number;
+          clinical_rationale?: string;
+          rank_delta?: number;
+          rerank_rank?: number;
+          shap_rank?: number;
+        }>;
+      };
+      if (Array.isArray(raw.ordered_drivers) && raw.ordered_drivers.length > 0) {
+        return {
+          data: {
+            lens,
+            order: raw.ordered_drivers.map((od) => ({
+              feature: typeof od.feature === 'string' && od.feature ? od.feature : 'driver',
+              relevance: typeof od.rerank_score === 'number' ? od.rerank_score : 0,
+              rationale: typeof od.clinical_rationale === 'string' ? od.clinical_rationale : '',
+              rank_delta: typeof od.rank_delta === 'number' ? od.rank_delta : undefined,
+            })),
+            model: typeof raw.model === 'string' && raw.model ? raw.model : 'rerank-v5.0-pro',
+            backend_mode: typeof raw.mode === 'string' ? raw.mode : undefined,
+          },
+          mode: 'live',
+        };
+      }
+      // Backend answered without a live ordering — honest local fallback.
+      return { data: fallback(), mode: 'demo' };
+    } catch {
+      return { data: fallback(), mode: 'demo' };
+    }
+  },
+
+  /**
+   * GET /api/ward-floor — the 35-bed architectural ward map (4 wards). Pass a
+   * specific ward to request just its slice server-side; offline, the
+   * zero-PHI FALLBACK_WARD_FLOOR snapshot is filtered identically so Demo
+   * Snapshot mode matches the live shape.
+   */
+  wardFloor(ward: WardId = 'all'): Promise<ApiResult<WardFloorResponse>> {
+    const fallback = () =>
+      ward === 'all' ? FALLBACK_WARD_FLOOR : filterWardFloor(FALLBACK_WARD_FLOOR, ward);
+    const live = async () => {
+      const q = ward === 'all' ? '' : `?ward=${encodeURIComponent(ward)}`;
+      return (await tryJson(`/api/ward-floor${q}`)) as WardFloorResponse;
     };
     return withFallback(live, fallback);
+  },
+
+  /**
+   * POST /api/alerts/sms — caregiver SMS nudge with the risk-stratified POC
+   * cadence. The live backend routes through Twilio/ntfy/Textbelt; offline a
+   * clean simulated result keeps the flow demonstrable (honestly stamped
+   * `simulated` — nothing is sent).
+   */
+  sendSmsAlert(req: SmsAlertRequest): Promise<ApiResult<SmsAlertResult>> {
+    return withFallback(
+      () => tryJson('/api/alerts/sms', jsonInit(req)) as Promise<SmsAlertResult>,
+      () => simulateSmsAlert(req),
+    );
+  },
+
+  /** GET /api/alerts/sms/history — recently sent SMS alerts ([] offline). */
+  smsHistory(): Promise<ApiResult<SmsAlertResult[]>> {
+    return withFallback(
+      () => tryJson('/api/alerts/sms/history') as Promise<SmsAlertResult[]>,
+      () => [],
+    );
   },
 };
 
@@ -385,5 +649,3 @@ function normalizeVoiceActions(actions: unknown): VoiceAction[] {
   }
   return out;
 }
-
-

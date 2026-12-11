@@ -44,7 +44,7 @@ export const easeOutQuint = (t: number): number => 1 - Math.pow(1 - t, 5);
 /**
  * Animate a single number toward its target over durationMs (default 300ms,
  * ease-out). Returns the currently displayed value — mount it wherever a
- * probability morphs (e.g. 44.8% → 25.6%); tabular-nums keeps digits steady.
+ * probability morphs (e.g. 15.3% → 6.2%); tabular-nums keeps digits steady.
  */
 export function useAnimatedNumber(target: number, durationMs = 300): number {
   const [display, setDisplay] = useState(target);
@@ -77,7 +77,7 @@ export function useAnimatedNumber(target: number, durationMs = 300): number {
 /**
  * countMorph — the Act 3 hero morph (spec §5.3): animates the displayed
  * probability and hands back a ready-to-render string with one decimal
- * ("44.8" → "25.6"). 300ms ease-out; instant under reduced motion.
+ * ("15.3" → "6.2"). 300ms ease-out; instant under reduced motion.
  */
 export function useCountMorph(target: number, decimals = 1, durationMs = 300): string {
   const display = useAnimatedNumber(target, durationMs);

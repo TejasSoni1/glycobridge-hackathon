@@ -3,7 +3,7 @@ import type { CaseSummary } from '../types';
 import { findCase, normalizeCaseId } from '../lib/api';
 
 // ---------------------------------------------------------------------------
-// DemoRail — §4.3 the quiet bottom step navigator. Five pointer-sized acts,
+// DemoRail — §4.3 the quiet bottom step navigator. Six pointer-sized acts,
 // one stretched teal marker for the act you are on, hairline chrome only.
 // Case switcher + Guided/Workstation toggle + per-act model whisper live on
 // the second row. Keyboard hint appears only on hover/focus (GDS on-demand
@@ -11,8 +11,8 @@ import { findCase, normalizeCaseId } from '../lib/api';
 // ---------------------------------------------------------------------------
 
 export interface DemoRailProps {
-  act: number; // 0..4
-  actCount: number; // 5
+  act: number; // 0..5
+  actCount: number; // 6
   onActChange: (act: number) => void;
   mode: 'guided' | 'workstation';
   onModeChange: (m: 'guided' | 'workstation') => void;
@@ -22,7 +22,7 @@ export interface DemoRailProps {
   whisper: string; // shell-computed per-act whisper (e.g. "RERANK-V5.0-PRO · LIVE")
 }
 
-const ACT_NAMES = ['Risk Reveal', 'Clinical Lenses', 'Bedside Orders', 'Patient Bridge', 'Glass Box'];
+const ACT_NAMES = ['Live Intake', 'Risk Reveal', 'Clinical Lenses', 'Bedside Orders', 'Patient Bridge', 'Glass Box'];
 
 const MONO = "[font-family:'IBM_Plex_Mono',ui-monospace,monospace] tabular-nums";
 const FOCUS_RING =
@@ -91,7 +91,7 @@ export default function DemoRail({
           aria-hidden
           className={`pointer-events-none absolute -top-7 left-1/2 -translate-x-1/2 whitespace-nowrap rounded-[8px] border border-[#E5E2DC] bg-white px-2 py-0.5 ${MONO} text-[9.5px] uppercase tracking-[0.08em] text-[#57534E] opacity-0 transition-opacity duration-150 ease-out motion-reduce:transition-none group-hover:opacity-100 group-focus-within:opacity-100`}
         >
-          ← → · 1–5
+          ← → · 1–6
         </div>
 
         {/* Row 1 — the act track */}

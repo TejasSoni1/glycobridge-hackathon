@@ -118,16 +118,30 @@ export default function HazardTrajectoryChart({ analysis, cf, density = 'full' }
   const py0 = H - B; // y of 0%
   const py1 = T; //     y of Y_MAX
 
-  // Dynamic Y-axis — sized from the actual baseline, CI-upper and
-  // counterfactual points (plus the action threshold) with clean ticks:
-  // quarters when the axis opens to 100%, else even 10% steps.
-  const dataMax = Math.max(
+  // Dynamic Y-axis — auto-scaled so the calibrated curves fill the figure:
+  // start at the smallest whole-percent ceiling over every baseline and
+  // counterfactual point / CI-upper, then shave 1% steps while shrinking
+  // still leaves the curve peak filling ≥55% of the chart height.
+  const dataHiMax = Math.max(
     ...analysis.hazard.map((h) => Math.max(h.p, h.hi)),
     ...(cf?.hazard.map((h) => Math.max(h.p, h.hi)) ?? [0]),
-    analysis.action_threshold,
   );
-  const Y_MAX = dataMax > 0.62 ? 1.0 : Math.max(0.55, Math.ceil((dataMax + 0.08) * 10) / 10);
-  const yTicks = Y_MAX >= 0.95 ? [0, 0.25, 0.5, 0.75, 1] : [0, 0.1, 0.2, 0.3, 0.4, 0.5, 0.6, 0.7, 0.8, 0.9].filter((v) => v <= Y_MAX + 1e-9);
+  const curveMax = Math.max(
+    ...analysis.hazard.map((h) => h.p),
+    ...(cf?.hazard.map((h) => h.p) ?? [0]),
+  );
+  let Y_MAX = Math.max(0.01, Math.ceil(dataHiMax * 100) / 100);
+  while (Y_MAX - 0.01 >= dataHiMax && curveMax / (Y_MAX - 0.01) >= 0.55) Y_MAX -= 0.01;
+  Y_MAX = Math.min(1, Y_MAX);
+  // Whole-percent ticks: quarters at full scale, 1% steps on the calm 0–8%
+  // end (Mrs. Chen), 5% steps across the clinical 0–35% window.
+  const yTicks = (
+    Y_MAX >= 0.95
+      ? [0, 0.25, 0.5, 0.75, 1]
+      : Y_MAX <= 0.08
+        ? Array.from({ length: 9 }, (_, i) => i * 0.01)
+        : Array.from({ length: 20 }, (_, i) => i * 0.05)
+  ).filter((v) => v <= Y_MAX + 1e-9);
 
   const x = (t: number): number => px0 + (Math.min(72, Math.max(0, t)) / 72) * (px1 - px0);
   const y = (p: number): number => py0 - (Math.min(Y_MAX, Math.max(0, p)) / Y_MAX) * (py0 - py1);
@@ -158,7 +172,7 @@ export default function HazardTrajectoryChart({ analysis, cf, density = 'full' }
 
   // Peak danger-window dot (t ∈ {8, 24} — the worst point inside the band).
   // The pulse ring runs twice, then rests (L7); it stays only while the
-  // effective trajectory is unmitigated above the action threshold.
+  // effective trajectory is unmitigated above the action threshold (now 8%).
   const peakWindowIdxs = [8, 24]
     .map((t) => dispBase.findIndex((h) => h.t === t))
     .filter((i) => i >= 0);
@@ -167,7 +181,7 @@ export default function HazardTrajectoryChart({ analysis, cf, density = 'full' }
       ? peakWindowIdxs.reduce((best, i) => (dispBase[i].p > dispBase[best].p ? i : best), peakWindowIdxs[0])
       : -1;
   const effAt = (i: number): number => (cfActive ? dispCf[i]?.p ?? dispBase[i].p : dispBase[i].p);
-  const peakMitigated = peakWindowIdx < 0 || effAt(peakWindowIdx) < 0.15;
+  const peakMitigated = peakWindowIdx < 0 || effAt(peakWindowIdx) < analysis.action_threshold;
   const peakPt =
     peakWindowIdx < 0
       ? null
@@ -322,7 +336,7 @@ export default function HazardTrajectoryChart({ analysis, cf, density = 'full' }
               fill={DANGER}
               style={{ fontFamily: MONO }}
             >
-              Peak danger zone 8–24h
+              8–24h
             </text>
 
             {/* Hairline gridlines + mono y labels */}
@@ -515,7 +529,7 @@ export default function HazardTrajectoryChart({ analysis, cf, density = 'full' }
             Peak danger zone
           </span>
           <span className="ml-auto hidden text-[10.5px] text-ink-60 sm:block">
-            Hover any time point for baseline · 90% CI · counterfactual · Δ
+            Hover any point for detail
           </span>
         </div>
       </div>

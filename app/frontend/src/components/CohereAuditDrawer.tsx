@@ -259,7 +259,7 @@ function RerankTab({ audit }: { audit: ReasoningAudit }) {
     <div>
       <SectionLabel>Retrieval funnel — embed → rerank</SectionLabel>
       <div className={`${MONO} mt-1 text-[11px] text-[#57534E]`}>
-        {audit.rerank.length} candidates → {selected} survivors · embed-v5.0-pro (2048-d) vs rerank-v5.0-pro
+        {audit.rerank.length} candidates → {selected} survivors
       </div>
       <div className="mt-2 flex items-center gap-4">
         <LegendSwatch color={INK35} label="embed score" />
@@ -541,11 +541,14 @@ function VoiceTab({ onSubmitQuestion }: { onSubmitQuestion: (q: string) => void 
             </button>
           ))}
         </div>
+        <p className="mt-1.5 text-[11px] leading-[1.5] text-[#57534E]">
+          The bundled sample clip is English; the live mic hears English or Hindi.
+        </p>
       </div>
 
       <button type="button" onClick={() => void handleSample()} disabled={sampleLoading} className={`${tealBtn} w-full`}>
         {sampleLoading && <LocalSpinner className="text-white" />}
-        Transcribe Sample Bedside Rounding Note
+        Transcribe Sample Note
       </button>
 
       <button
@@ -571,7 +574,7 @@ function VoiceTab({ onSubmitQuestion }: { onSubmitQuestion: (q: string) => void 
         ) : (
           <>
             <MicIcon />
-            Record Bedside Note (live mic)
+            Record with Live Mic
           </>
         )}
       </button>
@@ -618,8 +621,8 @@ function NoteTab({
   const stage1 = analysis.stage1;
   const metrics: { label: string; value: string }[] = [
     { label: 'AUROC', value: stage1.auroc.toFixed(3) },
-    { label: 'AUPRC', value: stage1.auprc.toFixed(3) },
-    { label: 'Brier', value: stage1.brier.toFixed(3) },
+    { label: 'AUPRC', value: stage1.auprc?.toFixed(3) ?? '—' },
+    { label: 'Brier', value: stage1.brier?.toFixed(3) ?? '—' },
     { label: 'ECE', value: stage1.ece.toFixed(3) },
   ];
 

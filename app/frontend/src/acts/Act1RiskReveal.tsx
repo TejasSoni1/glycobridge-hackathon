@@ -1,6 +1,8 @@
 import type { Analysis, ApiMode } from '../types';
 import { ContrastPair, RiskHero, WhiskerRail } from '../components/VerdictCard';
 import HazardTrajectoryChart from '../components/HazardTrajectoryChart';
+import { cadenceShort } from '../components/ClinicalPlanCard';
+import { computeMonitoringCadence } from '../lib/counterfactual';
 import { actWhisper } from '../data/actCopy';
 import {
   CHEN_PRESENTER_LINE,
@@ -28,6 +30,10 @@ export default function Act1RiskReveal({ analysis, apiMode, onQuickIntake }: Act
   const calm = a.probability_72h < a.action_threshold; // Mrs. Chen comparator
   const medianRatio = a.gim_median > 0 ? Math.round(a.probability_72h / a.gim_median) : 0;
   const hba1c = a.vitals_strip.find((v) => v.label.toLowerCase().includes('hba1c'))?.value;
+  // Risk-stratified monitoring cadence — live from the analysis when the
+  // backend stamps it, otherwise derived from the same probability (15.3% →
+  // POC q1–2h; mitigated 6.2% → q4–6h; Mrs. Chen 2.7% → Routine q6–8h).
+  const cadence = a.monitoring_cadence ?? computeMonitoringCadence(a.probability_72h);
   // Title is data-driven (§5.1): Gupta's editorial line for a real relative
   // drop, a high-admission line when the danger is the medication stack, and
   // the calm negative for below-threshold cases.
@@ -47,8 +53,8 @@ export default function Act1RiskReveal({ analysis, apiMode, onQuickIntake }: Act
     <article aria-label="Act 1 — Risk Reveal" className="glyco-act-in mx-auto w-full max-w-[1200px]">
       {/* Kicker · whisper */}
       <div className="flex items-baseline justify-between gap-4">
-        <span className="kicker">01 · RISK REVEAL</span>
-        <span className="whisper">{actWhisper(0, apiMode)}</span>
+        <span className="kicker">02 · RISK REVEAL</span>
+        <span className="whisper">{actWhisper(1, apiMode)}</span>
       </div>
       <h1 className="mt-3 font-display text-[28px] font-medium leading-tight text-ink">
         {title}
@@ -76,17 +82,35 @@ export default function Act1RiskReveal({ analysis, apiMode, onQuickIntake }: Act
           />
           <div className="mt-6">
             <WhiskerRail analysis={a} cf={null} />
-            <p className="mt-2 text-[11px] text-ink-60">Interval shown is the 90% conformal prediction interval.</p>
           </div>
-          <div className="mt-5 space-y-1 border-t border-hairline pt-4 font-mono text-[12px] leading-relaxed text-ink-60">
-            <p>
-              <span className="font-medium text-ink">{medianRatio}×</span> the GIM median
-            </p>
-            <p>
-              <span className="font-medium text-ink">{a.cohort_percentile}th</span> percentile of 5,192 Canadian GIM stays
-            </p>
-            {!calm && <p>Peak window {a.peak_risk_window} — tonight, while the ward sleeps.</p>}
-            {calm && <p>{CHEN_PRESENTER_LINE}</p>}
+          {/* Monitoring Cadence pill — the risk-stratified bedside surveillance
+           *  tier this score maps onto (danger tint above the action line,
+   *  calm ink for a quiet night). */}
+          <div className="mt-5">
+            <span
+              title={`${cadence.label} — ${cadence.poc_interval} · ${cadence.lab_interval}`}
+              className={`inline-flex items-baseline gap-1.5 rounded-full border px-3 py-1 font-mono text-[12px] tabular-nums ${
+                calm ? 'border-hairline text-ink' : 'border-danger/25 bg-danger-tint text-danger'
+              }`}
+            >
+              <span className="text-[10px] font-medium uppercase tracking-wider opacity-70">monitoring</span>
+              <span className="font-medium">{cadenceShort(cadence)}</span>
+            </span>
+          </div>
+          {/* Crisp horizontal metric strip — median ratio · cohort pct · peak window */}
+          <div className="mt-5 flex flex-wrap gap-2 border-t border-hairline pt-4">
+            <span className="inline-flex items-baseline gap-1.5 rounded-full border border-hairline px-3 py-1 font-mono text-[12px] tabular-nums">
+              <span className="font-medium text-ink">{medianRatio}×</span>
+              <span className="text-ink-60">median</span>
+            </span>
+            <span className="inline-flex items-baseline gap-1.5 rounded-full border border-hairline px-3 py-1 font-mono text-[12px] tabular-nums">
+              <span className="font-medium text-ink">{a.cohort_percentile}th</span>
+              <span className="text-ink-60">pct</span>
+            </span>
+            <span className="inline-flex items-baseline gap-1.5 rounded-full border border-hairline px-3 py-1 font-mono text-[12px] tabular-nums">
+              <span className="text-ink-60">Peak</span>
+              <span className="font-medium text-ink">{a.peak_risk_window}</span>
+            </span>
           </div>
         </div>
       </div>

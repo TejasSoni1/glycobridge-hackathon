@@ -1,4 +1,4 @@
-"""Cohere Platform API integration layer for GlycoBridge.
+"""Cohere Platform API integration layer for Suraksha.
 
 One orchestrator (:class:`CohereService`) wrapping the 7 Cohere models used by
 Stage 2 of the pipeline:
@@ -38,6 +38,9 @@ import json
 import logging
 import os
 import re
+import shutil
+import subprocess
+import tempfile
 import time
 from datetime import datetime, timezone
 from pathlib import Path
@@ -53,7 +56,7 @@ from app.backend import schemas
 # Load .env from the repository root (idempotent, no network).
 load_dotenv(Path(__file__).resolve().parents[2] / ".env")
 
-logger = logging.getLogger("glycobridge.cohere")
+logger = logging.getLogger("suraksha.cohere")
 
 # ---------------------------------------------------------------------------
 # Model configuration (env-overridable)
@@ -112,6 +115,7 @@ __all__ = [
     "ParseResult",
     "TranscribeResult",
     "TranslateResult",
+    "TranslateLinesResult",
 ]
 
 
@@ -173,6 +177,13 @@ class TranscribeResult(NamedTuple):
 
 class TranslateResult(NamedTuple):
     text: str
+    telemetry: schemas.CohereTelemetry
+
+
+class TranslateLinesResult(NamedTuple):
+    """Line-aligned translations; an empty string marks a line the model dropped."""
+
+    lines: list[str]
     telemetry: schemas.CohereTelemetry
 
 
@@ -365,7 +376,7 @@ class _DiskCache:
 
 
 class CohereService:
-    """Single orchestrator for all 7 Cohere models used by GlycoBridge."""
+    """Single orchestrator for all 7 Cohere models used by Suraksha."""
 
     def __init__(self, cache_dir: str | Path | None = None) -> None:
         if cache_dir is None:
@@ -751,7 +762,7 @@ class CohereService:
     # ------------------------------------------------------------------
 
     VOICE_INTENT_SYSTEM = (
-        "You are the voice-command intent router for GlycoBridge, an inpatient hypoglycemia "
+        "You are the voice-command intent router for Suraksha, an inpatient hypoglycemia "
         "clinical decision support workstation. Convert the physician's bedside dictation "
         "into the exact JSON plan schema provided. Rules: hold/stop/reduce medication orders "
         "map to set_interventions (glargine doses are integers in units/day); requests to "
@@ -780,7 +791,13 @@ class CohereService:
 
         model, purpose = COHERE_CHAT_MODEL, "voice-intent-route"
         started = time.perf_counter()
-        params = {"transcript": transcript, "case_id": case_id}
+        params = {
+            "transcript": transcript,
+            "case_id": case_id,
+            # Bump when VOICE_INTENT_SYSTEM or VoiceIntentPlan changes so stale
+            # cached plans can never shadow a router/prompt update.
+            "router_version": "v2",
+        }
         key = self.cache.make_key(model, purpose, params)
 
         if not force_refresh:
@@ -892,11 +909,50 @@ class CohereService:
             return "audio/flac", "flac"
         if head.startswith(b"OggS"):
             return "audio/ogg", "ogg"
+        # EBML magic: WebM / Matroska (Chrome MediaRecorder records audio/webm).
+        if head.startswith(b"\x1a\x45\xdf\xa3"):
+            return "audio/webm", "webm"
         if head.startswith(b"ID3") or (len(head) >= 2 and head[0] == 0xFF and (head[1] & 0xE0) == 0xE0):
             return "audio/mpeg", "mp3"
         if head.startswith(b"MP4") or head[4:8] == b"ftyp":
             return "audio/mp4", "m4a"
         return "audio/wav", "wav"
+
+    @staticmethod
+    def _transcode_to_wav(audio_bytes: bytes, ext: str) -> bytes | None:
+        """Best-effort ffmpeg transcode to 16 kHz mono WAV.
+
+        Chrome's ``MediaRecorder`` produces WebM/Opus (and some browsers Ogg),
+        which ``cohere-transcribe-03-2026`` handles unreliably. When ``ffmpeg``
+        is on PATH we normalise the container first; otherwise (or on any
+        failure/timeout) the caller keeps the original bytes.
+        """
+
+        ffmpeg = shutil.which("ffmpeg")
+        if not ffmpeg:
+            return None
+        try:
+            with tempfile.TemporaryDirectory(prefix="suraksha-audio-") as tmp:
+                tmp_dir = Path(tmp)
+                src = tmp_dir / f"input.{ext or 'webm'}"
+                dst = tmp_dir / "output.wav"
+                src.write_bytes(audio_bytes)
+                proc = subprocess.run(
+                    [
+                        ffmpeg, "-y", "-i", str(src),
+                        "-ar", "16000", "-ac", "1", "-f", "wav", str(dst),
+                    ],
+                    capture_output=True,
+                    timeout=10,
+                    check=False,
+                )
+                if proc.returncode != 0 or not dst.is_file():
+                    return None
+                wav_bytes = dst.read_bytes()
+                return wav_bytes if len(wav_bytes) > 44 else None
+        except Exception as exc:  # timeout, missing binary, corrupt container
+            logger.debug("ffmpeg transcode skipped (%s)", exc)
+            return None
 
     @classmethod
     def _audio_file_arg(cls, source: str | os.PathLike[str] | bytes, audio_bytes: bytes) -> Any:
@@ -908,6 +964,10 @@ class CohereService:
         mime, ext = cls._sniff_audio_type(audio_bytes)
         if isinstance(source, (str, os.PathLike)):
             filename = os.path.basename(str(source)) or f"audio.{ext}"
+            if not filename.lower().endswith(f".{ext}"):
+                # Bytes were transcoded (e.g. webm -> wav): the original name
+                # would mislabel the multipart upload.
+                filename = f"audio.{ext}"
         else:
             filename = f"audio.{ext}"
         return (filename, io.BytesIO(audio_bytes), mime)
@@ -933,13 +993,30 @@ class CohereService:
             self._check_strict(strict, exc)
             return TranscribeResult("", self._fail_telemetry(model, purpose, started))
 
-        params = {"audio_sha256": hashlib.sha256(audio_bytes).hexdigest(), "language": language}
+        _mime, _audio_ext = self._sniff_audio_type(audio_bytes)
+        params: dict[str, Any] = {
+            "audio_sha256": hashlib.sha256(audio_bytes).hexdigest(),
+            "language": language,
+        }
+        if _audio_ext in {"webm", "ogg"}:
+            # Container normalisation changes what reaches the API, so it is
+            # part of the key; WAV/MP3 keys stay exactly as before.
+            params["pipeline"] = (
+                "ffmpeg-16k-mono-wav-v1" if shutil.which("ffmpeg") else "raw-browser-container"
+            )
         key = self.cache.make_key(model, purpose, params)
 
         if not force_refresh:
             cached = self.cache.get(key)
             if cached is not None:
                 return TranscribeResult(str(cached), self._telemetry(model, purpose, started, cache_hit=True))
+
+        # Normalise browser containers (WebM/Opus from Chrome MediaRecorder,
+        # Ogg from Firefox) before upload so live mic dictation is reliable.
+        if _audio_ext in {"webm", "ogg"}:
+            transcoded = self._transcode_to_wav(audio_bytes, _audio_ext)
+            if transcoded:
+                audio_bytes = transcoded
 
         try:
             file_arg = self._audio_file_arg(path_or_bytes, audio_bytes)
@@ -999,6 +1076,86 @@ class CohereService:
         except Exception as exc:
             self._check_strict(strict, exc)
             return TranslateResult("", self._fail_telemetry(model, purpose, started))
+
+    @staticmethod
+    def _parse_numbered_lines(raw: str, expected: int) -> list[str]:
+        """Parse ``1| text`` style model output back into ``expected`` slots.
+
+        Continuation lines (the model occasionally wraps long translations) are
+        appended to the previous slot; missing slots come back as ``""`` so the
+        caller can fall back to a deterministic localized template.
+        """
+
+        slots: list[str] = [""] * expected
+        current: int | None = None
+        marker = r"^\s*(\d{1,3})\s*(?:[|｜]\s*|[.):]\s+)(.+)$"
+        for line in (raw or "").splitlines():
+            stripped = line.strip()
+            if not stripped:
+                continue
+            match = re.match(marker, stripped)
+            if match:
+                idx = int(match.group(1)) - 1
+                if 0 <= idx < expected:
+                    slots[idx] = match.group(2).strip()
+                    current = idx
+                    continue
+            if current is not None and not re.match(r"^\s*\d{1,3}\s*(?:[|｜]|[.):]\s)", stripped):
+                slots[current] = (slots[current] + " " + stripped).strip()
+        return slots
+
+    def translate_batch(
+        self,
+        texts: Sequence[str],
+        target_language: str,
+        force_refresh: bool = False,
+        strict: bool = False,
+    ) -> TranslateLinesResult:
+        """Translate many short strings in ONE cached ``north-small-translate`` call.
+
+        The prompt numbers every line (``1| ...``) and asks the model to keep the
+        numbering, so a single call localizes the whole dynamic part of the
+        discharge card. Parsing is line-by-line and tolerant of wrapping; slots
+        the model drops return as ``""`` for deterministic template fallback.
+        """
+
+        model, purpose = COHERE_TRANSLATE_MODEL, "translate-lines"
+        started = time.perf_counter()
+        lang = target_language.strip().lower()
+        lang_name = TRANSLATE_LANGUAGES.get(lang, target_language)
+        clean = [str(t).replace("\n", " ").strip() for t in texts]
+        batch = "\n".join(f"{i}| {t}" for i, t in enumerate(clean, start=1))
+        params = {"text": batch, "target_language": lang, "format": "numbered-lines-v1"}
+        key = self.cache.make_key(model, purpose, params)
+
+        if not force_refresh:
+            cached = self.cache.get(key)
+            if cached is not None:
+                lines = self._parse_numbered_lines(str(cached), len(clean))
+                return TranslateLinesResult(lines, self._telemetry(model, purpose, started, cache_hit=True))
+
+        prompt = (
+            f"Translate each numbered line below into {lang_name} ({lang}). "
+            "These are patient-facing hospital discharge-card sentences: plain language, "
+            "clinically safe, natural phrasing. Keep the line numbers and the '|' separator "
+            "exactly as given and translate only the text after '|'. Keep drug names "
+            "recognisable and keep numbers/units (mmol/L, g, mL) unchanged. "
+            f"Return exactly {len(clean)} lines, no commentary.\n\n" + batch
+        )
+        try:
+            res = self._retry(
+                lambda: self.client.chat(
+                    model=model,
+                    messages=[{"role": "user", "content": prompt}],
+                )
+            )
+            raw = _filter_content_text(res.message.content)
+            telemetry = self._telemetry(model, purpose, started, getattr(res, "usage", None))
+            self.cache.put(key, model, purpose, raw)
+            return TranslateLinesResult(self._parse_numbered_lines(raw, len(clean)), telemetry)
+        except Exception as exc:
+            self._check_strict(strict, exc)
+            return TranslateLinesResult([""] * len(clean), self._fail_telemetry(model, purpose, started))
 
     # ------------------------------------------------------------------
     # Health check

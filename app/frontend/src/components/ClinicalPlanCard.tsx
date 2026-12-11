@@ -1,5 +1,16 @@
 import { useEffect, useRef, useState, type ReactNode } from 'react';
-import type { Citation, Guardrail, PlanCardProps, Severity } from '../types';
+import type {
+  ActionFlowNode,
+  Analysis,
+  Citation,
+  Guardrail,
+  Interventions,
+  MonitoringCadence,
+  PlanCardProps,
+  RiskTier,
+  Severity,
+} from '../types';
+import { computeMonitoringCadence } from '../lib/counterfactual';
 import { useAnimatedNumber } from '../lib/animate';
 import { Card, CardHeader, ErrorLine, SectionLabel, ShimmerLine, Spinner, SyntheticBadge, Pill } from './ui';
 import { EVIDENCE_IDLE_LINE } from '../data/actCopy';
@@ -7,8 +18,10 @@ import { EVIDENCE_IDLE_LINE } from '../data/actCopy';
 // ---------------------------------------------------------------------------
 // ClinicalPlanCard (DESIGN_SPEC_V2 §5.3 / §6.1). Named exports are Act 3's
 // internals: OrderRow (bedside order row — "a hospital MAR, not a settings
-// page") and EvidenceMargin (quiet footnote citations, GDS pattern). The
-// default export keeps the workstation Plan/Labs/Ask tabs. Zero PHI.
+// page"), EvidenceMargin (quiet footnote citations, GDS pattern) and the new
+// ClinicalActionFlowchart — the scannable animated clinical decision flow
+// Worker 5's Act 3 imports. The default export keeps the workstation
+// Plan/Labs/Ask tabs. Zero PHI.
 // ---------------------------------------------------------------------------
 
 const severityRank: Record<Severity, number> = { critical: 0, caution: 1, info: 2, stable: 3 };
@@ -33,6 +46,54 @@ const severityDotCls: Record<Severity, string> = {
   caution: 'w-1.5 border-t border-dotted border-ink-35',
   info: 'bg-ink-35',
   stable: 'bg-ink-35',
+};
+
+/** Strip AI boilerplate preambles ("Based on the provided documents…") so the
+ *  cited note opens on clinical substance, not throat-clearing. */
+function stripPreamble(text: string): string {
+  return text.replace(/^based on\b[^.!?]*[.!?]\s*/i, '').trim();
+};
+
+// ---------------------------------------------------------------------------
+// Risk-stratified monitoring cadence rendering — the pure helper every
+// risk surface (Act 1 pill, Act 3 step-down, labs banner) shares. The
+// cadence itself comes from computeMonitoringCadence / analysis.monitoring_
+// cadence; these helpers only shape it for display. Zero PHI.
+// ---------------------------------------------------------------------------
+
+/** Compact cadence token: 'POC q1–2h · BMP q4–6h' (critical) down to
+ *  'Routine q6–8h' (low) — derived from the tier's own interval strings. */
+export function cadenceShort(c: MonitoringCadence): string {
+  const poc = c.poc_interval.split(/\s+/)[0]; // 'q1–2h' | 'q6–8h'
+  if (c.tier === 'low') return `Routine ${poc}`;
+  const labTokens = c.lab_interval.split(/\s+/);
+  const freq = labTokens[0]; // 'q4–6h' | 'q8–12h' | 'q24h'
+  // Panel lab = first capitalized token after the frequency ('BMP', 'Cr'),
+  // skipping slash-list tails ('/ Cr / K+', '/ electrolytes') and lowercase
+  // qualifiers ('q24h morning BMP' → 'BMP q24h').
+  const lab = labTokens.slice(1).find((t) => /^[A-Z]/.test(t));
+  return lab ? `POC ${poc} · ${lab} ${freq}` : `POC ${poc} · ${freq}`;
+}
+
+/** The first frequency token of a cadence's POC interval ('q1–2h'). */
+export function cadencePocInterval(c: MonitoringCadence): string {
+  return c.poc_interval.split(/\s+/)[0];
+}
+
+/** Capitalized tier word for banners — 'Critical' | 'Severe' | 'Moderate' | 'Low'. */
+const CADENCE_TIER_LABEL: Record<RiskTier, string> = {
+  critical: 'Critical',
+  severe: 'Severe',
+  moderate: 'Moderate',
+  low: 'Low',
+};
+
+/** Banner tint by tier — hot tiers read danger, cooler tiers stay calm ink. */
+const CADENCE_TIER_CLS: Record<RiskTier, string> = {
+  critical: 'border-danger/25 bg-danger-tint text-danger',
+  severe: 'border-danger/20 bg-danger-tint text-danger',
+  moderate: 'border-hairline bg-canvas text-ink',
+  low: 'border-hairline bg-canvas text-ink',
 };
 
 // ---------------------------------------------------------------------------
@@ -161,7 +222,7 @@ export function EvidenceMargin({ status, rationale, citations, onRetry }: Eviden
   return (
     <div>
       <div className="space-y-3 text-[14px] leading-[1.6] text-ink">
-        {rationale
+        {stripPreamble(rationale)
           .split(/(?<=[.!?])\s+(?=[A-Z])/)
           .filter((s) => s.trim().length > 0)
           .map((sentence, i) => (
@@ -373,6 +434,385 @@ function EvidenceInspector({ citation }: { citation: Citation }) {
   );
 }
 
+// ---------------------------------------------------------------------------
+// ClinicalActionFlowchart — the scannable clinical decision flow: an intake
+// pill (72h risk, morphing to the effective probability when orders engage)
+// feeding animated suraksha-dash-flow connectors into a responsive 2×2 grid
+// of action nodes (hold · reduce · monitor · rescue). Nodes built from
+// analysis.action_flow, falling back to smart nodes derived from meds +
+// guardrails. Active levers glow teal with a checkmark; [n] pills open the
+// inline citation card below. Zero PHI.
+// ---------------------------------------------------------------------------
+
+const FLOW_TEAL = '#0F766E';
+
+export interface ClinicalActionFlowchartProps {
+  analysis: Analysis;
+  interventions?: Interventions;
+  onToggleLever?: (leverKey: string) => void;
+  effectiveProbability?: number;
+  citations?: Citation[];
+}
+
+/** Keyword → citation-index lookup for derived (fallback) flow nodes. */
+function findCitationIndex(a: Analysis, keyword: string): number | undefined {
+  const hit = a.citations.find((c) => `${c.passage} ${c.chapter}`.toLowerCase().includes(keyword));
+  return hit?.index;
+}
+
+/** Smart fallback flow when analysis.action_flow is empty — derived from the
+ *  live medication state, guardrails, and peak-risk window. */
+function deriveActionFlow(a: Analysis): ActionFlowNode[] {
+  const nodes: ActionFlowNode[] = [];
+  const egfr = a.vitals_strip.find((v) => v.label.toLowerCase().includes('egfr'))?.value ?? '—';
+  if (a.meds.metformin) {
+    nodes.push({
+      id: 'hold-metformin',
+      step_type: 'hold',
+      title: 'Hold Metformin',
+      detail: `eGFR ${egfr} · lactic acidosis`,
+      lever_key: 'hold_metformin',
+      citation_idx: findCitationIndex(a, 'metformin'),
+    });
+  }
+  if (a.meds.empagliflozin) {
+    nodes.push({
+      id: 'hold-sglt2i',
+      step_type: 'hold',
+      title: 'Hold Empagliflozin',
+      detail: 'Sick day · euDKA risk',
+      lever_key: 'hold_empagliflozin',
+      citation_idx: findCitationIndex(a, 'sadmans') || findCitationIndex(a, 'sick day'),
+    });
+  }
+  if (a.meds.sulfonylurea) {
+    nodes.push({
+      id: 'hold-su',
+      step_type: 'hold',
+      title: `Hold ${a.meds.sulfonylurea_name?.split(' ')[0] ?? 'Sulfonylurea'}`,
+      detail: 'Highest-risk class in AKI',
+      lever_key: 'hold_sulfonylurea',
+      citation_idx: findCitationIndex(a, 'sulfonylurea'),
+    });
+  }
+  if (a.meds.glargine_baseline_units > 0) {
+    nodes.push({
+      id: 'reduce-glargine',
+      step_type: 'reduce',
+      title: `Reduce Glargine ${a.meds.glargine_baseline_units} → ${Math.ceil(a.meds.glargine_baseline_units / 2)} U`,
+      detail: 'Renal insulin clearance',
+      lever_key: 'glargine_units',
+      citation_idx: findCitationIndex(a, 'insulin'),
+    });
+  }
+  nodes.push({
+    id: 'monitor-poct',
+    step_type: 'monitor',
+    title: 'q4h POCT Glucose',
+    detail: `Peak window ${a.peak_risk_window}`,
+    lever_key: 'q4h_poct_monitoring',
+    citation_idx: findCitationIndex(a, 'monitor'),
+  });
+  nodes.push({
+    id: 'rescue-15',
+    step_type: 'rescue',
+    title: 'Rule of 15 Rescue',
+    detail: 'If < 4.0 · recheck 15 min',
+    citation_idx: findCitationIndex(a, 'hypoglycemia'),
+  });
+  return nodes;
+}
+
+/** Step icon — one crisp 14px glyph per action type. */
+function FlowStepIcon({ type }: { type: ActionFlowNode['step_type'] }) {
+  const common = 'h-3.5 w-3.5 shrink-0';
+  if (type === 'hold') {
+    return (
+      <svg viewBox="0 0 24 24" className={common} fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" aria-hidden>
+        <path d="M9 5v14" />
+        <path d="M15 5v14" />
+      </svg>
+    );
+  }
+  if (type === 'reduce') {
+    return (
+      <svg viewBox="0 0 24 24" className={common} fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" aria-hidden>
+        <path d="M4 7h10" />
+        <path d="M4 17h16" />
+        <circle cx="17" cy="7" r="2.4" />
+        <circle cx="8" cy="17" r="2.4" />
+      </svg>
+    );
+  }
+  if (type === 'monitor') {
+    return (
+      <svg viewBox="0 0 24 24" className={common} fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round" aria-hidden>
+        <path d="M2.5 12h4l2.5-6 4 12 2.5-6h6" />
+      </svg>
+    );
+  }
+  return (
+    <svg viewBox="0 0 24 24" className={common} fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" aria-hidden>
+      <path d="M12 5v14" />
+      <path d="M5 12h14" />
+    </svg>
+  );
+}
+
+const STEP_ACCENT: Record<ActionFlowNode['step_type'], string> = {
+  hold: 'bg-danger',
+  reduce: 'bg-teal',
+  monitor: 'bg-ink',
+  rescue: 'bg-danger',
+};
+
+const STEP_ICON_CLS: Record<ActionFlowNode['step_type'], string> = {
+  hold: 'text-danger',
+  reduce: 'text-teal',
+  monitor: 'text-ink-60',
+  rescue: 'text-danger',
+};
+
+/** One action node — accent bar, icon, one-line title, one short detail,
+ *  optional [n] citation pill; active levers wear a teal ring + checkmark. */
+function FlowNodeCard({
+  node,
+  active,
+  interactive,
+  citeOpen,
+  onToggle,
+  onCite,
+}: {
+  node: ActionFlowNode;
+  active: boolean;
+  interactive: boolean;
+  citeOpen: boolean;
+  onToggle: () => void;
+  onCite: () => void;
+}) {
+  const cite =
+    node.citation_idx != null ? (
+      <button
+        type="button"
+        onClick={(e) => {
+          e.stopPropagation();
+          onCite();
+        }}
+        aria-pressed={citeOpen}
+        aria-label={`Guideline citation ${node.citation_idx}`}
+        className={`shrink-0 rounded border px-1 font-mono text-[9.5px] font-semibold leading-[14px] transition-colors duration-150 ${
+          citeOpen ? 'border-teal bg-teal text-white' : 'border-teal-border bg-teal-tint text-teal hover:border-teal'
+        }`}
+      >
+        [{node.citation_idx}]
+      </button>
+    ) : null;
+
+  const inner = (
+    <>
+      <span
+        aria-hidden
+        className={`absolute bottom-2 left-0 top-2 w-[3px] rounded-full ${active ? 'bg-teal' : STEP_ACCENT[node.step_type]}`}
+      />
+      {active && (
+        <span
+          aria-hidden
+          className="absolute -right-1.5 -top-1.5 inline-flex h-4 w-4 items-center justify-center rounded-full bg-teal text-white shadow-quiet"
+        >
+          <svg viewBox="0 0 12 12" className="h-2.5 w-2.5" fill="none" aria-hidden>
+            <path d="M2.5 6.4l2.3 2.3L9.5 3.2" stroke="#FFFFFF" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" />
+          </svg>
+        </span>
+      )}
+      <span className="flex min-w-0 items-center gap-1.5">
+        <span className={active ? 'text-teal' : STEP_ICON_CLS[node.step_type]}>
+          <FlowStepIcon type={node.step_type} />
+        </span>
+        <span className="truncate text-[12.5px] font-semibold text-ink">{node.title}</span>
+      </span>
+      <span className="flex min-w-0 items-center justify-between gap-1.5">
+        <span className="truncate text-[11px] leading-snug text-ink-60">{node.detail}</span>
+        {cite}
+      </span>
+    </>
+  );
+
+  const cls = `relative flex flex-col gap-1 rounded-control border p-2.5 pl-4 text-left transition-all duration-300 ${
+    active ? 'border-teal-border bg-teal-tint ring-1 ring-teal-border' : 'border-hairline bg-surface'
+  } ${interactive ? 'cursor-pointer hover:border-teal-border' : ''}`;
+
+  if (interactive) {
+    return (
+      <button type="button" role="switch" aria-checked={active} onClick={onToggle} className={cls}>
+        {inner}
+      </button>
+    );
+  }
+  return <div className={cls}>{inner}</div>;
+}
+
+export function ClinicalActionFlowchart({
+  analysis,
+  interventions,
+  onToggleLever,
+  effectiveProbability,
+  citations,
+}: ClinicalActionFlowchartProps): JSX.Element {
+  // Live risk-stratified cadence — the monitor node re-stratifies with the
+  // effective probability, stepping down q1–2h POC → q2–4h POC as levers
+  // engage (the re-scored risk, never a static string).
+  const liveCadence = computeMonitoringCadence(effectiveProbability ?? analysis.probability_72h);
+  const livePoc = cadencePocInterval(liveCadence);
+  const rawNodes = analysis.action_flow?.length ? analysis.action_flow : deriveActionFlow(analysis);
+  const nodes = rawNodes.map((n): ActionFlowNode =>
+    n.step_type === 'monitor'
+      ? {
+          ...n,
+          title: `${livePoc} POC Glucose`,
+          detail: `${liveCadence.lab_interval} · peak ${analysis.peak_risk_window}`,
+        }
+      : n,
+  );
+  const sourceLabel = analysis.action_flow?.length ? 'stage 2 · action flow' : 'derived from stage 1 guardrails';
+
+  // Intake pill — the 72h risk morphing to the effective probability in teal
+  // as orders engage (300ms count, tabular-nums keeps digits steady).
+  const base = analysis.probability_72h;
+  const engaged = effectiveProbability != null && effectiveProbability < base - 0.005;
+  const shown = useAnimatedNumber((engaged ? (effectiveProbability as number) : base) * 100, 300);
+  const deltaPts = engaged ? Math.round(((effectiveProbability as number) - base) * 100) : null;
+
+  // Inline citation card.
+  const [openCite, setOpenCite] = useState<number | null>(null);
+  const allCitations = citations ?? analysis.citations;
+  const openCitation = openCite != null ? (allCitations.find((c) => c.index === openCite) ?? null) : null;
+
+  const isLeverActive = (leverKey: string): boolean => {
+    if (!interventions) return false;
+    switch (leverKey) {
+      case 'hold_metformin':
+        return interventions.hold_metformin;
+      case 'hold_empagliflozin':
+        return interventions.hold_empagliflozin;
+      case 'hold_sulfonylurea':
+        return interventions.hold_sulfonylurea;
+      case 'q4h_poct_monitoring':
+        return interventions.q4h_poct_monitoring;
+      case 'glargine_units':
+        return interventions.glargine_units < analysis.meds.glargine_baseline_units;
+      default:
+        return false;
+    }
+  };
+
+  // Connector fan — stem + rail + one drop per column center (always 2 columns
+  // for ≥2 nodes, so the drops align at every breakpoint). Dashes glide via
+  // suraksha-dash-flow; non-scaling strokes keep them crisp when stretched.
+  const cols = nodes.length <= 1 ? 1 : 2;
+  const dropXs = cols === 1 ? [200] : [100, 300];
+
+  return (
+    <div aria-label="Clinical action flow">
+      <div className="flex items-center justify-between gap-2">
+        <SectionLabel>Action Flow</SectionLabel>
+        <span className="font-mono text-[10px] text-ink-35">{sourceLabel}</span>
+      </div>
+
+      {/* Intake pill */}
+      <div className="mt-2.5 flex justify-center">
+        <div
+          className={`inline-flex items-center gap-2.5 rounded-full border px-4 py-1.5 transition-colors duration-300 ${
+            engaged ? 'border-teal-border bg-teal-tint' : 'border-hairline bg-canvas'
+          }`}
+        >
+          <span className="whisper">72h risk</span>
+          <span
+            className={`font-mono text-[16px] font-semibold tabular-nums transition-colors duration-300 ${
+              engaged ? 'text-teal' : 'text-ink'
+            }`}
+          >
+            {shown.toFixed(1).replace(/\.0$/, '')}%
+          </span>
+          {deltaPts != null && (
+            <span className="font-mono text-[11px] font-semibold text-teal tabular-nums">
+              {deltaPts > 0 ? '+' : '−'}
+              {Math.abs(deltaPts)} pts
+            </span>
+          )}
+        </div>
+      </div>
+
+      {/* Animated SVG connectors — intake → node grid. */}
+      <svg viewBox="0 0 400 40" preserveAspectRatio="none" className="h-10 w-full" aria-hidden>
+        <path
+          d="M200 2 V12"
+          fill="none"
+          stroke={FLOW_TEAL}
+          strokeWidth="1.5"
+          strokeLinecap="round"
+          vectorEffect="non-scaling-stroke"
+          className="suraksha-dash-flow"
+        />
+        {cols === 2 && (
+          <path
+            d={`M${dropXs[0]} 12 H${dropXs[1]}`}
+            fill="none"
+            stroke={FLOW_TEAL}
+            strokeWidth="1.5"
+            strokeLinecap="round"
+            vectorEffect="non-scaling-stroke"
+            className="suraksha-dash-flow"
+          />
+        )}
+        {dropXs.map((x) => (
+          <g key={x}>
+            <path
+              d={`M${x} 12 V33`}
+              fill="none"
+              stroke={FLOW_TEAL}
+              strokeWidth="1.5"
+              strokeLinecap="round"
+              vectorEffect="non-scaling-stroke"
+              className="suraksha-dash-flow"
+            />
+            <circle cx={x} cy={34.5} r="2" fill={FLOW_TEAL} />
+          </g>
+        ))}
+      </svg>
+
+      {/* Node grid — 2×2 (wrapping 2×3 for six steps), scannable at a glance. */}
+      <div className="grid grid-cols-2 gap-2.5">
+        {nodes.map((node) => (
+          <FlowNodeCard
+            key={node.id}
+            node={node}
+            active={!!node.lever_key && isLeverActive(node.lever_key)}
+            interactive={!!node.lever_key && !!onToggleLever}
+            citeOpen={node.citation_idx != null && openCite === node.citation_idx}
+            onToggle={() => node.lever_key && onToggleLever?.(node.lever_key)}
+            onCite={() =>
+              node.citation_idx != null &&
+              setOpenCite((cur) => (cur === node.citation_idx ? null : node.citation_idx ?? null))
+            }
+          />
+        ))}
+      </div>
+
+      {/* Compact inline citation card. */}
+      {openCitation && (
+        <div className="glyco-pop-in mt-2.5 rounded-control border border-hairline bg-canvas p-3">
+          <div className="flex flex-wrap items-center gap-x-3 gap-y-1.5">
+            <Pill>{openCitation.country === 'CA' ? 'CA — Diabetes Canada' : 'IN — RSSDI'}</Pill>
+            <span className="text-[12px] font-medium text-ink">{openCitation.chapter}</span>
+            <span className="font-mono text-[11px] text-teal">rel {openCitation.relevance.toFixed(2)}</span>
+          </div>
+          <p className="mt-1.5 text-[12.5px] leading-relaxed text-ink">{openCitation.passage}</p>
+        </div>
+      )}
+    </div>
+  );
+}
+
 /** Mic button icon. */
 function MicIcon() {
   return (
@@ -393,7 +833,7 @@ const quickQuestions = [
 const TABS: { id: PlanCardProps['activeTab']; label: string }[] = [
   { id: 'plan', label: 'Cited Plan' },
   { id: 'labs', label: 'Lab Orders' },
-  { id: 'ask', label: 'Ask GlycoBridge' },
+  { id: 'ask', label: 'Ask Suraksha' },
 ];
 
 export default function ClinicalPlanCard({
@@ -409,6 +849,7 @@ export default function ClinicalPlanCard({
   const [openKey, setOpenKey] = useState<string | null>(null);
   const [guardrailsOpen, setGuardrailsOpen] = useState(false);
   const [checkedLabs, setCheckedLabs] = useState<Set<string>>(new Set());
+  const [noteOpen, setNoteOpen] = useState(false);
   const [recording, setRecording] = useState(false);
   const [transcribing, setTranscribing] = useState(false);
   const [micNotice, setMicNotice] = useState<string | null>(null);
@@ -417,9 +858,10 @@ export default function ClinicalPlanCard({
   const chunksRef = useRef<Blob[]>([]);
   const cancelledRef = useRef(false);
 
-  // Reset the lab checklist whenever the case changes.
+  // Reset the lab checklist and the AI-note disclosure whenever the case changes.
   useEffect(() => {
     setCheckedLabs(new Set());
+    setNoteOpen(false);
   }, [analysis.case_id]);
 
   // Stop any live capture when the card unmounts — never leak the mic stream.
@@ -519,7 +961,7 @@ export default function ClinicalPlanCard({
 
   return (
     <Card className="flex h-full flex-col">
-      <CardHeader title="Clinical Plan" eyebrow="Stage 1 Safety Layer · Stage 2 Synthesis" right={<SyntheticBadge />} />
+      <CardHeader title="Clinical Plan" right={<SyntheticBadge />} />
       <div className="flex flex-1 flex-col px-5 pb-5 pt-4">
 
         {/* -------- Top strip: Critical Guardrails (top 3 severity pills) -------- */}
@@ -596,48 +1038,80 @@ export default function ClinicalPlanCard({
         {/* --------------------------- Tab content --------------------------- */}
         <div key={activeTab} className="glyco-tab-in mt-4 flex-1">
 
-          {/* Tab 1 — Cited Plan (default) */}
+          {/* Tab 1 — Cited Plan (default): scannable flowchart first, raw AI
+              note tucked behind a quiet disclosure for the judges who want it. */}
           {activeTab === 'plan' && (
-            <section aria-label="Dual-guideline clinical synthesis">
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <SectionLabel>Dual-Guideline Synthesis</SectionLabel>
-                <span className="font-mono text-[10px] text-ink-60">Diabetes Canada + RSSDI · rerank-v5.0-pro</span>
-              </div>
-              <div className="mt-2.5">
-                <CitedText
-                  text={analysis.guideline_synthesis}
-                  citations={analysis.citations}
-                  sectionKey="synthesis"
-                  openKey={openKey}
-                  onToggle={toggleCitation}
-                />
-              </div>
-              {openKey?.startsWith('synthesis:') && openKeyCitation && (
-                <EvidenceInspector citation={openKeyCitation} />
-              )}
-              {analysis.citations.length > 0 && (
-                <div className="mt-3 flex flex-wrap items-center gap-1.5">
-                  <span className="mr-0.5 kicker">Guideline sources</span>
-                  {analysis.citations.map((c) => (
-                    <CitationPill
-                      key={c.index}
-                      marker={`[${c.index}]`}
-                      open={openKey === `synthesis:${c.index}`}
-                      onClick={() => toggleCitation(`synthesis:${c.index}`)}
+            <section aria-label="Clinical action flow and dual-guideline synthesis">
+              <ClinicalActionFlowchart analysis={analysis} citations={analysis.citations} />
+
+              <div className="mt-4 border-t border-hairline pt-3">
+                <button
+                  type="button"
+                  onClick={() => setNoteOpen((v) => !v)}
+                  aria-expanded={noteOpen}
+                  className="inline-flex items-center gap-1.5 text-[12.5px] font-medium text-ink-60 underline-offset-2 transition-colors duration-150 hover:text-teal focus-visible:underline"
+                >
+                  Full AI Note
+                  <span aria-hidden className="font-mono text-[10px] text-ink-35">
+                    · {analysis.citations.length} citations
+                  </span>
+                  <span aria-hidden className={`transition-transform duration-150 ${noteOpen ? 'rotate-180' : ''}`}>
+                    <svg viewBox="0 0 12 12" className="h-3 w-3" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round">
+                      <path d="m2.5 4.5 3.5 3.5 3.5-3.5" />
+                    </svg>
+                  </span>
+                </button>
+                {noteOpen && (
+                  <div className="glyco-pop-in mt-3">
+                    <CitedText
+                      text={stripPreamble(analysis.guideline_synthesis)}
+                      citations={analysis.citations}
+                      sectionKey="synthesis"
+                      openKey={openKey}
+                      onToggle={toggleCitation}
                     />
-                  ))}
-                </div>
-              )}
-              <p className="mt-2 text-[11px] text-ink-60">
-                Tap any [n] pill for the verbatim guideline passage and rerank score.
-              </p>
+                    {openKey?.startsWith('synthesis:') && openKeyCitation && (
+                      <EvidenceInspector citation={openKeyCitation} />
+                    )}
+                  </div>
+                )}
+              </div>
             </section>
           )}
 
-          {/* Tab 2 — Active Lab Orders + conformal narrowing preview */}
+          {/* Tab 2 — risk-tiered cadence banner + active lab orders + conformal narrowing preview */}
           {activeTab === 'labs' && (
             <section aria-label="Active lab orders">
-              <SectionLabel>Active Lab Orders</SectionLabel>
+              {/* Risk-tiered monitoring cadence banner — the surveillance
+               *  schedule this risk maps onto, with its recommended labs. */}
+              {(() => {
+                const cadence = analysis.monitoring_cadence ?? computeMonitoringCadence(analysis.probability_72h);
+                return (
+                  <div className={`rounded-control border px-3 py-2.5 ${CADENCE_TIER_CLS[cadence.tier]}`}>
+                    <div className="flex flex-wrap items-center gap-x-2 gap-y-1 font-mono text-[12px] tabular-nums">
+                      <span className="font-semibold">{CADENCE_TIER_LABEL[cadence.tier]}</span>
+                      <span aria-hidden className="opacity-50">·</span>
+                      <span className="font-medium">{cadencePocInterval(cadence)} POC</span>
+                      <span aria-hidden className="opacity-50">·</span>
+                      <span className="font-medium">{cadence.lab_interval}</span>
+                    </div>
+                    <div className="mt-2 flex flex-wrap gap-1.5">
+                      {cadence.labs_recommended.map((rec) => (
+                        <span
+                          key={rec}
+                          className="inline-flex items-center rounded-full border border-hairline bg-surface px-2 py-0.5 text-[10.5px] font-medium text-ink-60"
+                        >
+                          {rec}
+                        </span>
+                      ))}
+                    </div>
+                  </div>
+                );
+              })()}
+
+              <div className="mt-3.5">
+                <SectionLabel>Active Lab Orders</SectionLabel>
+              </div>
               <ul className="mt-2.5 flex flex-col gap-2">
                 {analysis.lab_orders.map((lab) => {
                   const checked = checkedLabs.has(lab.order);
@@ -706,10 +1180,10 @@ export default function ClinicalPlanCard({
             </section>
           )}
 
-          {/* Tab 3 — Ask GlycoBridge */}
+          {/* Tab 3 — Ask Suraksha */}
           {activeTab === 'ask' && (
-            <section aria-label="Ask GlycoBridge clinical question">
-              <SectionLabel>Ask GlycoBridge (Command A + Voice)</SectionLabel>
+            <section aria-label="Ask Suraksha clinical question">
+              <SectionLabel>Ask Suraksha (Command A + Voice)</SectionLabel>
               <form
                 className="mt-2.5 flex items-center gap-2"
                 onSubmit={(e) => {

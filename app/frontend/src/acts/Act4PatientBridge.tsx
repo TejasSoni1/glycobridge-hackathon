@@ -55,20 +55,21 @@ export default function Act4PatientBridge({ analysis, apiMode, caseLabel }: Act4
   const seqRef = useRef(0);
 
   const caseId = analysis.case_id;
-
   // Warm the card on act entry (or case change) — the shell pre-mounts the
-  // next act, so the English side is usually ready before the fade lands.
+  // next act, so the English side is usually ready before the fade lands. The
+  // live `analysis` rides along so Mr. Patel / Mrs. Chen translate their own
+  // clinical data, never a stale snapshot (P2-7).
   useEffect(() => {
     cacheRef.current = {};
     setDischarge(null);
     const seq = ++seqRef.current;
-    api.translateDischarge(caseId, 'en').then((res) => {
+    api.translateDischarge(caseId, 'en', analysis).then((res) => {
       if (seq !== seqRef.current) return;
       cacheRef.current.en = res.data;
       setDischarge(res.data);
       setFetchMode(res.mode);
     });
-  }, [caseId]);
+  }, [caseId, analysis]);
 
   /** Language switch: cached side flips instantly; a fresh one shimmers in. */
   const handleLanguageChange = (lang: DischargeLanguage) => {
@@ -80,7 +81,7 @@ export default function Act4PatientBridge({ analysis, apiMode, caseLabel }: Act4
     }
     const seq = ++seqRef.current;
     setTranslating(true);
-    api.translateDischarge(caseId, lang).then((res) => {
+    api.translateDischarge(caseId, lang, analysis).then((res) => {
       if (seq !== seqRef.current) return;
       cacheRef.current[lang] = res.data;
       setDischarge(res.data);
@@ -89,14 +90,12 @@ export default function Act4PatientBridge({ analysis, apiMode, caseLabel }: Act4
     });
   };
 
-  const sentencePct = (analysis.probability_72h * 100).toFixed(1);
-
   return (
-    <div className="glyco-pop-in motion-reduce:block mx-auto w-full max-w-[760px] px-6 pb-32 pt-10">
+    <div className="glyco-pop-in motion-reduce:block mx-auto w-full max-w-[760px] px-6 pb-10 pt-10">
       {/* Kicker · case · whisper */}
       <div className="flex flex-wrap items-baseline justify-between gap-x-4 gap-y-1">
         <div className="flex flex-wrap items-baseline gap-x-3">
-          <span className="text-[11px] font-semibold uppercase tracking-[0.08em] text-[#57534E]">04 · Patient Bridge</span>
+          <span className="text-[11px] font-semibold uppercase tracking-[0.08em] text-[#57534E]">05 · Patient Bridge</span>
           <span className={`${MONO} text-[11px] text-[#57534E]`}>{caseLabel}</span>
         </div>
         <span className={`${MONO} text-[10px] uppercase tracking-[0.08em] text-[#57534E]`}>
@@ -104,15 +103,12 @@ export default function Act4PatientBridge({ analysis, apiMode, caseLabel }: Act4
         </span>
       </div>
 
-      {/* Act title — the one warm editorial moment */}
+      {/* Act title */}
       <h1 className={`${SERIF} mt-5 text-[28px] font-medium leading-[1.25] tracking-[-0.01em] text-[#141413]`}>
         Care they can actually read.
       </h1>
-      <p className="mt-2 max-w-[560px] text-[14px] leading-[1.55] text-[#57534E]">
-        The same plan the clinical team wrote — in plain words, for the kitchen table.
-      </p>
 
-      {/* The card */}
+      {/* The card — straight into the translated sheet */}
       <div className="mt-8">
         {discharge ? (
           <PatientDischargeView
@@ -129,11 +125,6 @@ export default function Act4PatientBridge({ analysis, apiMode, caseLabel }: Act4
           </div>
         )}
       </div>
-
-      {/* Act-out caption */}
-      <p className={`${MONO} mt-6 text-center text-[11px] text-[#57534E]`}>
-        {sentencePct}% was the machine's sentence. This card is its translation.
-      </p>
     </div>
   );
 }

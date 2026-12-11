@@ -8,6 +8,7 @@ import CohereAuditDrawer from './components/CohereAuditDrawer';
 import PatientDischargeView from './components/PatientDischargeView';
 import VoiceToast from './components/VoiceToast';
 import type { VoiceToastData } from './components/VoiceToast';
+import Act0IntakePipeline from './acts/Act0IntakePipeline';
 import Act1RiskReveal from './acts/Act1RiskReveal';
 import Act2LensRerank from './acts/Act2LensRerank';
 import Act3OrderComposer from './acts/Act3OrderComposer';
@@ -15,9 +16,13 @@ import Act3OrderComposer from './acts/Act3OrderComposer';
 import Act4PatientBridge from './acts/Act4PatientBridge';
 import Act5GlassBox from './acts/Act5GlassBox';
 import DemoRail from './components/DemoRail';
+import WardFloorPlan from './components/WardFloorPlan';
+import BedFlyoutPanel from './components/BedFlyoutPanel';
+import SmsAlertModal from './components/SmsAlertModal';
 import { api, findCase } from './lib/api';
 import { computeCounterfactual, defaultInterventions, hasActiveLever } from './lib/counterfactual';
 import { fallbackDischarge } from './data/fallbackData';
+import { FALLBACK_WARD_FLOOR } from './data/wardData';
 import { routeVoiceActionToAct, voiceActionSummary } from './lib/voice';
 import { actWhisper } from './data/actCopy';
 import { ShimmerLine } from './components/ui';
@@ -35,13 +40,29 @@ import type {
   PlanTab,
   ReasoningAudit,
   RerankLens,
+  SmsAlertResult,
   Transcript,
   ViewMode,
   VoiceAction,
   VoiceCommandResult,
+  WardBed,
+  WardFloorResponse,
+  WardId,
 } from './types';
 
 type AskStatus = { status: 'idle' | 'loading' | 'done' | 'error'; answer?: ClinicalAnswer; question?: string };
+
+/** The 3-mode shell: 'ward' (Ward Command Center, the default landing view)
+ *  joins the pinned guided/workstation pair. */
+type ShellMode = 'ward' | AppMode;
+
+/** bed.case_id → app case id; synthetic ward beds map to the closest
+ *  clinical exemplar by risk band (the ward view's handoff contract).
+ *  Calibrated exemplars: Mr. Patel 22.2% · Mrs. Gupta 15.3% · Mrs. Chen 2.7%
+ *  — bands split at the exemplar midpoints (18.75% / 9%). */
+const bedToCaseId = (bed: WardBed): string =>
+  bed.case_id ??
+  (bed.probability_72h >= 0.1875 ? 'mr-patel' : bed.probability_72h >= 0.09 ? 'mrs-gupta' : 'mrs-chen');
 
 /** prefers-reduced-motion — the glargine glide snaps instead of animating. */
 const prefersReducedMotion = (): boolean => {
@@ -78,14 +99,22 @@ export default function App() {
   // ------------------------------ app state ------------------------------
   const [cases, setCases] = useState<CaseSummary[]>([]);
   const [activeCaseId, setActiveCaseId] = useState('gupta');
-  const [mode, setMode] = useState<AppMode>('guided'); // guided is the default (L12)
-  const [act, setAct] = useState(0); // 0..4 — case switch never changes it (§4.2)
+  const [mode, setMode] = useState<ShellMode>('ward'); // Ward Command Center is the default landing view
+  const [act, setAct] = useState(0); // 0..5 — case switch never changes it (§4.2)
   const [view, setView] = useState<ViewMode>('workstation'); // workstation sub-view
   const [apiMode, setApiMode] = useState<ApiMode>('demo');
 
   const [analysis, setAnalysis] = useState<Analysis | null>(null);
   const [analyzing, setAnalyzing] = useState(true);
   const [interventions, setInterventions] = useState<Interventions | null>(null);
+
+  // Ward Command Center — the 35-bed floor renders instantly from the
+  // zero-PHI fallback snapshot, then upgrades to the live response.
+  const [wardFloor, setWardFloor] = useState<WardFloorResponse>(FALLBACK_WARD_FLOOR);
+  const [selectedWard, setSelectedWard] = useState<WardId>('all');
+  const [selectedBed, setSelectedBed] = useState<WardBed | null>(null);
+  const [smsModalOpen, setSmsModalOpen] = useState(false);
+  const [smsModalBed, setSmsModalBed] = useState<WardBed | null>(null);
 
   const [drawerOpen, setDrawerOpen] = useState(false);
   const [drawerTab, setDrawerTab] = useState<AuditTab>('thinking');
@@ -121,6 +150,20 @@ export default function App() {
     };
   }, []);
 
+  // Ward floor — the Command Center already renders the fallback snapshot
+  // (zero flash); the live GET /api/ward-floor upgrades it in place.
+  useEffect(() => {
+    let cancelled = false;
+    api.wardFloor().then((res) => {
+      if (cancelled) return;
+      setWardFloor(res.data);
+      setApiMode(res.mode);
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
   // Case analysis — re-run whenever the active case changes. Guided state
   // (act index, interventions) stays warm across the switch (§4.2).
   useEffect(() => {
@@ -148,7 +191,7 @@ export default function App() {
   const activeCf = analysis && interventions && hasActiveLever(interventions, analysis) ? cf : null;
 
   // ------------------------------ keyboard -------------------------------
-  // ←/→ step acts; 1–5 jump; Esc closes overlays (§4.1). Never steals keys
+  // ←/→ step acts; 1–6 jump; Esc closes overlays (§4.1). Never steals keys
   // from inputs, sliders or the ⌘K action bar.
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
@@ -156,13 +199,15 @@ export default function App() {
       if (t && (t.tagName === 'INPUT' || t.tagName === 'TEXTAREA' || t.isContentEditable)) return;
       if (e.key === 'Escape') {
         setDrawerOpen(false);
+        setSelectedBed(null); // ward bed fly-out
+        setSmsModalOpen(false); // caregiver SMS pager modal
         return;
       }
       if (mode !== 'guided') return;
       if (e.metaKey || e.ctrlKey || e.altKey) return;
-      if (e.key === 'ArrowRight') setAct((a) => Math.min(4, a + 1));
+      if (e.key === 'ArrowRight') setAct((a) => (a < 5 ? a + 1 : a));
       else if (e.key === 'ArrowLeft') setAct((a) => Math.max(0, a - 1));
-      else if (/^[1-5]$/.test(e.key)) setAct(Number(e.key) - 1);
+      else if (/^[1-6]$/.test(e.key)) setAct(Number(e.key) - 1);
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
@@ -172,12 +217,14 @@ export default function App() {
   const loadDischarge = useCallback(
     async (caseId: string, lang: DischargeLanguage) => {
       setTranslating(true);
-      const res = await api.translateDischarge(caseId, lang);
+      // Live analysis rides along (P2-7): the discharged patient's own sheet,
+      // never a stale snapshot of another case.
+      const res = await api.translateDischarge(caseId, lang, analysis ?? undefined);
       setDischarge(res.data);
       setApiMode(res.mode);
       setTranslating(false);
     },
-    [],
+    [analysis],
   );
 
   const handleLanguageChange = useCallback(
@@ -225,7 +272,8 @@ export default function App() {
     async (question: string): Promise<ClinicalAnswer> => {
       const seq = ++askSeq.current;
       setAskState({ status: 'loading', question });
-      const res = await api.askClinical(question, analysis?.case_id ?? activeCaseId);
+      // Live analysis beats the snapshot — grounded Q&A over the active case.
+      const res = await api.askClinical(question, analysis?.case_id ?? activeCaseId, analysis ?? undefined);
       if (seq !== askSeq.current) throw new Error('superseded');
       setApiMode(res.mode);
       setAskState({ status: 'done', answer: res.data, question });
@@ -311,6 +359,9 @@ export default function App() {
   const applyVoiceAction = useCallback(
     (action: VoiceAction): string | null => {
       const guided = mode === 'guided';
+      // A voice command mutates clinical state — leave the ward map for the
+      // workstation surface where the mutation is visible.
+      if (mode === 'ward') setMode('workstation');
       switch (action.type) {
         case 'toggle_lever': {
           const meds = analysis?.meds;
@@ -323,24 +374,24 @@ export default function App() {
           if (!guided) setView('workstation');
           // Functional update — several voice actions may land in one command.
           setInterventions((prev) => (prev ? { ...prev, [action.lever]: action.value } : prev));
-          if (guided) setAct(2);
+          if (guided) setAct(3);
           return voiceActionSummary(action);
         }
         case 'set_glargine': {
           const ok = glideGlargineTo(action.units);
           if (!ok) return null;
           if (!guided && interventions) setView('workstation');
-          if (guided) setAct(2);
+          if (guided) setAct(3);
           return voiceActionSummary(action);
         }
         case 'rerank_drivers':
           setRerankLens(action.lens);
-          if (guided) setAct(1);
+          if (guided) setAct(2);
           else setView('workstation');
           return voiceActionSummary(action);
         case 'show_discharge': {
           setLanguage(action.language);
-          if (guided) setAct(3);
+          if (guided) setAct(4);
           else setView('discharge');
           return voiceActionSummary(action);
         }
@@ -374,6 +425,55 @@ export default function App() {
     [applyVoiceAction],
   );
 
+  // ----------------------- ward command center wiring ----------------------
+  /** Open the caregiver SMS pager modal — optionally anchored to one bed. */
+  const openSmsModal = useCallback(
+    (bed?: WardBed) => {
+      setSmsModalBed(bed ?? selectedBed ?? null);
+      setSmsModalOpen(true);
+    },
+    [selectedBed],
+  );
+
+  /** Bed fly-out → clinical workspace: map the bed onto its case exemplar
+   *  (bed.case_id, or the closest clinical twin by risk band), close the
+   *  fly-out, and hand off into the surface the clinician chose — guided
+   *  resumes at Act 1, the Risk Reveal of the mapped case. */
+  const handleOpenWorkspace = useCallback((bed: WardBed, targetMode: 'guided' | 'workstation') => {
+    setActiveCaseId(bedToCaseId(bed));
+    setSelectedBed(null);
+    setMode(targetMode);
+    if (targetMode === 'guided') setAct(1);
+  }, []);
+
+  /** SMS sent (bed fly-out or pager modal) — stamp that bed's
+   *  last_sms_sent_at on the floor and confirm with a clean VoiceToast. */
+  const handleSmsSent = useCallback(
+    (bedId: string, result: SmsAlertResult) => {
+      const sentAt = result.sent_at ?? new Date().toISOString();
+      const bed = wardFloor.beds.find((b) => b.bed_id === bedId) ?? null;
+      setWardFloor((floor) => ({
+        ...floor,
+        beds: floor.beds.map((b) => (b.bed_id === bedId ? { ...b, last_sms_sent_at: sentAt } : b)),
+      }));
+      setSelectedBed((b) => (b && b.bed_id === bedId ? { ...b, last_sms_sent_at: sentAt } : b));
+      const status = result.status === 'sent' ? 'delivered' : result.status === 'failed' ? 'failed' : 'simulated';
+      setVoiceToast({
+        key: ++toastKeyRef.current,
+        transcript: `Caregiver SMS alert — ${bed ? `${bed.patient_name} · ${bed.room}` : bedId}`,
+        models: [result.provider],
+        actionSummaries: [
+          `${status} via ${result.provider} — check glucose ${bed?.monitoring_cadence.poc_interval ?? 'as the care team advises'}`,
+        ],
+        mode: result.status === 'sent' ? 'live' : 'demo',
+      });
+    },
+    [wardFloor],
+  );
+
+  /** Critical beds feed the pager modal's recipient list and the header badge. */
+  const criticalBeds = useMemo(() => wardFloor.beds.filter((b) => b.risk_tier === 'critical'), [wardFloor]);
+
   // ------------------------------ render ----------------------------------
   const activeCase = findCase(cases, activeCaseId);
   const caseLabel = activeCase
@@ -382,11 +482,14 @@ export default function App() {
   const whisper = actWhisper(act, apiMode);
   const guided = mode === 'guided';
 
+  const railMode: AppMode = mode === 'ward' ? 'guided' : mode; // rail hidden in ward anyway
+  const onWard = mode === 'ward';
+
   const railProps = {
     act,
-    actCount: 5,
+    actCount: 6,
     onActChange: setAct,
-    mode,
+    mode: railMode,
     onModeChange: setMode,
     cases,
     activeCaseId,
@@ -401,10 +504,12 @@ export default function App() {
     const isActive = i === act;
     switch (i) {
       case 0:
-        return <Act1RiskReveal analysis={analysis} apiMode={apiMode} onQuickIntake={handleQuickIntake} />;
+        return <Act0IntakePipeline apiMode={apiMode} isActive={isActive} onContinue={() => setAct(1)} />;
       case 1:
-        return <Act2LensRerank analysis={analysis} apiMode={apiMode} lens={rerankLens} onLensChange={setRerankLens} />;
+        return <Act1RiskReveal analysis={analysis} apiMode={apiMode} onQuickIntake={handleQuickIntake} />;
       case 2:
+        return <Act2LensRerank analysis={analysis} apiMode={apiMode} lens={rerankLens} onLensChange={setRerankLens} />;
+      case 3:
         return (
           <Act3OrderComposer
             analysis={analysis}
@@ -415,7 +520,7 @@ export default function App() {
             leversActive={activeCf != null}
           />
         );
-      case 3:
+      case 4:
         return <Act4PatientBridge analysis={analysis} apiMode={apiMode} caseLabel={caseLabel} isActive={isActive} />;
       default:
         return (
@@ -450,75 +555,114 @@ export default function App() {
         busy={analyzing}
         mode={mode}
         onModeChange={setMode}
+        onOpenSmsModal={() => openSmsModal()}
+        criticalCount={wardFloor.counts.critical}
       />
 
       {voiceToast && <VoiceToast toast={voiceToast} onDismiss={() => setVoiceToast(null)} />}
 
-      <main className="mx-auto w-full max-w-[1440px] px-6 pt-6 pb-28">
-        {!analysis ? (
-          <ActSkeleton />
-        ) : guided ? (
-          /* ---- Guided: one act owns the viewport (250ms fade + 8px rise);
-           the next act pre-mounts hidden so its data warms before the fade
-           (§4.1). Index-keyed stages keep the pre-mounted instance alive. ---- */
-          <>
-            {[act, Math.min(act + 1, 4)].map((i) => (
-              <div key={i} className={i === act ? 'glyco-act-in' : 'hidden'} aria-hidden={i !== act}>
-                {renderAct(i)}
-              </div>
-            ))}
-          </>
-        ) : view === 'workstation' ? (
-          /* ---- Workstation: today's dense grid, rebuilt on tokens (§4.1). ---- */
-          <div className="flex flex-col gap-6 pt-2">
-            <div className="grid grid-cols-12 gap-6">
-              <div className="col-span-12 lg:col-span-5">
-                <VerdictCard analysis={analysis} cf={activeCf} />
-              </div>
-              <div className="col-span-12 lg:col-span-7">
-                <HazardTrajectoryChart analysis={analysis} cf={activeCf} density="full" />
-              </div>
-            </div>
-            <div className="grid grid-cols-12 items-stretch gap-6">
-              <div className="col-span-12 lg:col-span-6">
-                <DriversAndCounterfactualCard
-                  analysis={analysis}
-                  interventions={interventions ?? defaultInterventions(analysis)}
-                  onInterventionsChange={setInterventions}
-                  cf={activeCf}
-                  synth={{ status: 'idle', source: apiMode }}
-                  onSynthesizeRationale={() => undefined}
-                  lens={rerankLens}
-                  onLensChange={(l) => setRerankLens(l)}
-                />
-              </div>
-              <div className="col-span-12 lg:col-span-6">
-                <ClinicalPlanCard
-                  analysis={analysis}
-                  onAsk={handleAsk}
-                  apiMode={apiMode}
-                  askState={askState}
-                  onTranscribeAudio={handleTranscribeAudio}
-                  activeTab={planTab}
-                  onTabChange={setPlanTab}
-                />
-              </div>
-            </div>
-          </div>
-        ) : (
-          <PatientDischargeView
-            analysis={analysis}
-            discharge={discharge ?? fallbackDischargeFor(activeCaseId)}
-            language={language}
-            onLanguageChange={handleLanguageChange}
-            translating={translating}
+      {onWard ? (
+        /* ---- Ward Command Center: the animated floor plan owns the full
+         *  viewport (no rail, no max-width chrome) — the app's landing view. ---- */
+        <main className="w-full px-6 pb-10 pt-4" aria-label="Ward Command Center">
+          <WardFloorPlan
+            floor={wardFloor}
+            selectedWard={selectedWard}
+            onSelectWard={setSelectedWard}
+            selectedBedId={selectedBed?.bed_id ?? null}
+            onSelectBed={setSelectedBed}
+            onOpenSmsModal={openSmsModal}
             apiMode={apiMode}
           />
-        )}
-      </main>
+        </main>
+      ) : (
+        <main className="mx-auto w-full max-w-[1440px] px-6 pt-6 pb-36">
+          {!analysis ? (
+            <ActSkeleton />
+          ) : guided ? (
+            /* ---- Guided: one act owns the viewport (250ms fade + 8px rise);
+             the next act pre-mounts hidden so its data warms before the fade
+             (§4.1). Index-keyed stages keep the pre-mounted instance alive. ---- */
+            <>
+              {[act, Math.min(act + 1, 5)].map((i) => (
+                <div key={i} className={i === act ? 'glyco-act-in' : 'hidden'} aria-hidden={i !== act}>
+                  {renderAct(i)}
+                </div>
+              ))}
+            </>
+          ) : view === 'workstation' ? (
+            /* ---- Workstation: today's dense grid, rebuilt on tokens (§4.1). ---- */
+            <div className="flex flex-col gap-6 pt-2">
+              <div className="grid grid-cols-12 gap-6">
+                <div className="col-span-12 lg:col-span-5">
+                  <VerdictCard analysis={analysis} cf={activeCf} />
+                </div>
+                <div className="col-span-12 lg:col-span-7">
+                  <HazardTrajectoryChart analysis={analysis} cf={activeCf} density="full" />
+                </div>
+              </div>
+              <div className="grid grid-cols-12 items-stretch gap-6">
+                <div className="col-span-12 lg:col-span-6">
+                  <DriversAndCounterfactualCard
+                    analysis={analysis}
+                    interventions={interventions ?? defaultInterventions(analysis)}
+                    onInterventionsChange={setInterventions}
+                    cf={activeCf}
+                    synth={{ status: 'idle', source: apiMode }}
+                    onSynthesizeRationale={() => undefined}
+                    lens={rerankLens}
+                    onLensChange={(l) => setRerankLens(l)}
+                  />
+                </div>
+                <div className="col-span-12 lg:col-span-6">
+                  <ClinicalPlanCard
+                    analysis={analysis}
+                    onAsk={handleAsk}
+                    apiMode={apiMode}
+                    askState={askState}
+                    onTranscribeAudio={handleTranscribeAudio}
+                    activeTab={planTab}
+                    onTabChange={setPlanTab}
+                  />
+                </div>
+              </div>
+            </div>
+          ) : (
+            <PatientDischargeView
+              analysis={analysis}
+              discharge={discharge ?? fallbackDischargeFor(activeCaseId)}
+              language={language}
+              onLanguageChange={handleLanguageChange}
+              translating={translating}
+              apiMode={apiMode}
+            />
+          )}
+        </main>
+      )}
 
-      {/* DemoRail — B's floating bottom-center rail (§4.3); the shell reserves pb-28. */}
-      <DemoRail {...railProps} />
+      {/* Bed fly-out — the selected bed's clinical detail panel (ward view). */}
+      {onWard && selectedBed && (
+        <BedFlyoutPanel
+          bed={selectedBed}
+          onClose={() => setSelectedBed(null)}
+          onOpenWorkspace={handleOpenWorkspace}
+          onSmsSent={handleSmsSent}
+        />
+      )}
+
+      {/* Caregiver SMS pager modal — header quick button, floor plan, or bed
+       *  fly-out opens it; critical beds form the recipient list. */}
+      <SmsAlertModal
+        open={smsModalOpen}
+        onClose={() => setSmsModalOpen(false)}
+        initialBed={smsModalBed}
+        criticalBeds={criticalBeds}
+        onSmsSent={handleSmsSent}
+      />
+
+      {/* DemoRail — B's floating bottom-center rail (§4.3); hidden in the
+       *  ward view so the floor plan owns the full viewport. */}
+      {!onWard && <DemoRail {...railProps} />}
 
       {analysis && (
         <CohereAuditDrawer

@@ -1,4 +1,4 @@
-"""Thorough pytest suite for the GlycoBridge backend.
+"""Thorough pytest suite for the Suraksha backend.
 
 Covers four layers:
 
@@ -22,6 +22,7 @@ Run:
 from __future__ import annotations
 
 import itertools
+import json
 import os
 import re
 from pathlib import Path
@@ -30,12 +31,13 @@ import pytest
 from dotenv import load_dotenv
 from fastapi.testclient import TestClient
 
-from app.backend import guidelines_rag, stage1_engine
+from app.backend import guidelines_rag, stage1_engine, sms_service, ward_fleet
 from app.backend import main as main_mod
-from app.backend.cohere_service import get_cohere_service
+from app.backend.cohere_service import CohereService, ParseResult, get_cohere_service
 from app.backend.main import app
 from app.backend.schemas import (
     CitationSpan,
+    CohereTelemetry,
     GuidelinePassage,
     Interventions,
     PatientFeatures,
@@ -123,41 +125,94 @@ class TestStage1SyntheticCases:
     def test_mrs_gupta_high_risk_envelope(self, predictions):
         prediction = predictions["mrs-gupta"]
 
-        assert 0.29 < prediction.probability_72h < 0.55, (
-            f"Gupta probability {prediction.probability_72h} outside the calibrated envelope"
+        # Noel's exact calibrated GlucoGuard probability (glucoguard-ensemble-v1)
+        assert prediction.probability_72h == pytest.approx(0.1533, abs=5e-4), (
+            f"Gupta probability {prediction.probability_72h} is not the calibrated "
+            "GlucoGuard ensemble value (~0.1533)"
         )
-        assert prediction.probability_72h >= 0.30, "Gupta must clear the high-risk floor"
 
         low, high = prediction.conformal_interval_90
         assert low <= prediction.probability_72h <= high, (
             f"conformal interval {prediction.conformal_interval_90} does not bracket "
             f"p={prediction.probability_72h}"
         )
+        # 15.3% [8.6%-25.7%]: qhat_logit=0.65 around the calibrated logit
+        assert low == pytest.approx(0.0863, abs=2e-3)
+        assert high == pytest.approx(0.2574, abs=2e-3)
+
         assert prediction.peak_risk_window == "8-24h"
         assert prediction.risk_band == "high"
         assert prediction.case_id == "mrs-gupta"
         assert prediction.abstain is False
+        assert prediction.threshold == pytest.approx(0.08), "action threshold must be 0.08"
+
+        # 15.3% >= 0.15 -> >= 6x the 2.5% GIM base rate -> critical surveillance
+        assert prediction.monitoring_cadence.tier == "critical"
+        assert prediction.monitoring_cadence.poc_interval == "q1–2h POC glucose"
 
     def test_mr_patel_elevated_risk_envelope(self, predictions):
         prediction = predictions["mr-patel"]
 
-        assert 0.37 < prediction.probability_72h < 0.65, (
-            f"Patel probability {prediction.probability_72h} outside the calibrated envelope"
+        assert prediction.probability_72h == pytest.approx(0.2217, abs=5e-4), (
+            f"Patel probability {prediction.probability_72h} is not the calibrated "
+            "GlucoGuard ensemble value (~0.2217)"
         )
         low, high = prediction.conformal_interval_90
         assert low <= prediction.probability_72h <= high
+        # 22.2% [13.0%-35.2%]
+        assert low == pytest.approx(0.1294, abs=2e-3)
+        assert high == pytest.approx(0.3530, abs=2e-3)
         assert prediction.risk_band == "high"
         assert prediction.case_id == "mr-patel"
+        assert prediction.monitoring_cadence.tier == "critical"
 
     def test_mrs_chen_low_risk_control(self, predictions):
         prediction = predictions["mrs-chen"]
 
-        assert prediction.probability_72h < 0.10, (
-            f"Chen probability {prediction.probability_72h} is not a low-risk control"
+        assert prediction.probability_72h == pytest.approx(0.0273, abs=5e-4), (
+            f"Chen probability {prediction.probability_72h} is not the calibrated "
+            "GlucoGuard ensemble value (~0.0273)"
         )
         assert prediction.risk_band == "low"
         low, high = prediction.conformal_interval_90
         assert low <= prediction.probability_72h <= high
+        # 2.7% [1.4%-5.1%]
+        assert low == pytest.approx(0.0144, abs=2e-3)
+        assert high == pytest.approx(0.0510, abs=2e-3)
+        # 2.7% < 0.04 -> < 1.6x base rate -> routine surveillance
+        assert prediction.monitoring_cadence.tier == "low"
+
+    def test_glucoguard_metadata_reports_official_metrics(self, predictions):
+        metadata = predictions["mrs-gupta"].model_metadata
+
+        assert metadata.model_format == "glucoguard-ensemble-v1"
+        assert metadata.auroc == pytest.approx(0.827)
+        assert metadata.test_auroc == pytest.approx(0.827)
+        assert metadata.r2 == pytest.approx(0.150)
+        assert metadata.emax == pytest.approx(0.099)
+        assert metadata.eavg == pytest.approx(0.014)
+        assert metadata.ece == pytest.approx(0.014)
+        assert metadata.slope == pytest.approx(1.326)
+        assert "GlucoGuard" in metadata.source and "0.827" in metadata.source
+
+    def test_glucoguard_drivers_blend_model_and_levers(self, predictions):
+        drivers = predictions["mrs-gupta"].top_drivers
+
+        labels = {d.label for d in drivers}
+        # real GlucoGuard attribution for the dominant feature...
+        assert "Admission serum glucose" in labels
+        # ...plus the bedside-modifiable clinical interactions
+        assert "Basal insulin x CKD" in labels
+        assert "Metformin x eGFR <30 interaction" in labels
+        assert "SGLT2 inhibitor x poor oral intake" in labels
+        assert "Poor oral intake" in labels
+        # no driver may come from an unmeasured input
+        assert all(isinstance(d.value, float) for d in drivers)
+        modifiable = {d.label for d in drivers if d.modifiable}
+        assert modifiable & {"Basal insulin x CKD", "Metformin x eGFR <30 interaction"}
+        # sorted by |SHAP|
+        shap_order = [abs(d.shap) for d in drivers]
+        assert shap_order == sorted(shap_order, reverse=True)
 
 
 class TestStage1SHR:
@@ -247,7 +302,7 @@ class TestStage1SafetyAndOrders:
 
 
 class TestCounterfactualSimulation:
-    def test_all_interventions_reduce_risk_by_at_least_ten_points(self, cases):
+    def test_all_interventions_cross_below_the_action_threshold(self, cases):
         features = cases["mrs-gupta"].features
         base = stage1_engine.predict_hypoglycemia(features, case_id="mrs-gupta")
 
@@ -256,10 +311,14 @@ class TestCounterfactualSimulation:
         )
 
         assert result.base_probability_72h == pytest.approx(base.probability_72h)
-        assert result.simulated_probability_72h <= base.probability_72h - 0.10, (
-            f"combined interventions only moved risk to {result.simulated_probability_72h}"
+        # Mrs. Gupta's full safety bundle: 15.3% -> ~6.2% (-9.1 points)
+        assert result.simulated_probability_72h == pytest.approx(0.0622, abs=5e-3), (
+            f"full safety bundle must land near 6.2%, got {result.simulated_probability_72h}"
         )
-        assert result.delta <= -0.10
+        assert result.delta == pytest.approx(-0.0911, abs=5e-3)
+        assert result.delta <= -0.09
+        # ...crossing BELOW the 8% action threshold
+        assert result.simulated_probability_72h < stage1_engine.ACTION_THRESHOLD
         assert set(result.interventions_applied) == {
             "hold_metformin",
             "hold_empagliflozin",
@@ -272,6 +331,10 @@ class TestCounterfactualSimulation:
             "glargine_units=8",
             "q4h_poct_monitoring",
         }
+        assert all(row["delta"] < 0.0 for row in result.per_intervention_delta)
+        # bedside surveillance steps down with the probability: critical -> moderate
+        assert result.base_monitoring_cadence.tier == "critical"
+        assert result.monitoring_cadence.tier == "moderate"
 
     @pytest.mark.parametrize("interventions", SINGLE_LEVERS)
     def test_single_intervention_never_increases_risk(self, cases, interventions):
@@ -350,7 +413,8 @@ class TestModelMetadata:
         assert metadata.source.strip()
         for name in ("auroc", "auprc", "brier", "ece"):
             value = getattr(metadata, name)
-            assert 0.0 <= value <= 1.0, f"{name}={value} is not a valid metric"
+            if value is not None:  # GlucoGuard does not report auprc/brier
+                assert 0.0 <= value <= 1.0, f"{name}={value} is not a valid metric"
 
         benchmark = prediction.cohort_benchmark
         assert benchmark.label.strip()
@@ -358,6 +422,118 @@ class TestModelMetadata:
         assert 0.0 < benchmark.prevalence < 0.10, (
             f"cohort prevalence {benchmark.prevalence} is not a plausible inpatient base rate"
         )
+
+
+# ---------------------------------------------------------------------------
+# 9b. Suraksha Risk Index: the deterministic 0-100 acuity scale
+# ---------------------------------------------------------------------------
+
+
+class TestSurakshaRiskScore100:
+    """The 0-100 index mirrors the frontend formula 1:1.
+
+    The exact 8% action threshold maps to the 50/100 midpoint; the exact
+    calibrated GlucoGuard probability stays the number of record and is never
+    rescaled — the index is a pure deterministic view of it.
+    """
+
+    @pytest.mark.parametrize(
+        ("probability", "expected_score"),
+        [
+            (0.2217, 87),  # Mr. Patel 22.2% -> Critical (>= 75)
+            (0.184, 82),   # Mrs. Silva 18.4% -> Critical (>= 75)
+            (0.1533, 76),  # Mrs. Gupta 15.3% -> Critical (>= 75)
+            (0.08, 50),    # exact action threshold -> exact 50/100 midpoint
+            (0.0622, 39),  # Mrs. Gupta post-orders 6.2% -> Moderate, crosses below 50
+            (0.0273, 14),  # Mrs. Chen 2.7% -> Low (< 25)
+        ],
+    )
+    def test_reference_probabilities_map_to_reference_scores(self, probability, expected_score):
+        assert stage1_engine.compute_risk_score_100(probability) == expected_score
+
+    def test_action_threshold_score_constant_and_midpoint(self):
+        assert stage1_engine.ACTION_THRESHOLD_SCORE == 50
+        assert stage1_engine.compute_risk_score_100(stage1_engine.ACTION_THRESHOLD) == 50
+
+    def test_score_is_monotone_in_the_probability(self):
+        scores = [stage1_engine.compute_risk_score_100(p / 200.0) for p in range(0, 201)]
+        assert scores == sorted(scores)
+
+    def test_score_is_clamped_to_the_1_99_range(self):
+        assert stage1_engine.compute_risk_score_100(0.0) == 1
+        assert stage1_engine.compute_risk_score_100(1e-6) == 1
+        # documented hypoglycemia floors the probability at 0.99 -> 99
+        assert stage1_engine.compute_risk_score_100(0.99) == 99
+        assert stage1_engine.compute_risk_score_100(1.0) == 99
+
+    def test_predictions_carry_the_index_beside_the_untouched_probability(self, predictions):
+        assert predictions["mrs-gupta"].risk_score_100 == 76
+        assert predictions["mr-patel"].risk_score_100 == 87
+        assert predictions["mrs-chen"].risk_score_100 == 14
+        # the exact calibrated GlucoGuard probabilities remain 100% intact
+        assert predictions["mrs-gupta"].probability_72h == pytest.approx(0.1533, abs=5e-4)
+        assert predictions["mr-patel"].probability_72h == pytest.approx(0.2217, abs=5e-4)
+        assert predictions["mrs-chen"].probability_72h == pytest.approx(0.0273, abs=5e-4)
+
+    def test_counterfactual_score_trio_crosses_below_the_midpoint(self, cases):
+        result = stage1_engine.run_counterfactual_simulation(
+            "mrs-gupta", cases["mrs-gupta"].features, GUPTA_ALL_INTERVENTIONS
+        )
+
+        assert result.base_risk_score_100 == 76
+        assert result.simulated_risk_score_100 == 39
+        assert result.score_delta == 39 - 76
+        # the index and the probability tell one consistent story
+        assert result.base_probability_72h == pytest.approx(0.1533, abs=5e-4)
+        assert result.simulated_probability_72h == pytest.approx(0.0622, abs=5e-3)
+
+    def test_analyze_note_exposes_risk_score_and_action_threshold_score(self, client):
+        payload = client.post("/api/analyze-note", json={"case_id": "mrs-gupta"}).json()
+
+        assert payload["probability_72h"] == pytest.approx(0.1533, abs=5e-4)
+        assert payload["risk_score_100"] == 76
+        assert payload["action_threshold_score"] == 50
+        assert payload["stage1"]["risk_score_100"] == 76
+        assert payload["stage1_prediction"]["risk_score_100"] == 76
+
+    def test_counterfactual_endpoint_exposes_the_score_trio(self, client):
+        payload = client.post(
+            "/api/counterfactual",
+            json={
+                "case_id": "mrs-gupta",
+                "interventions": {
+                    "hold_metformin": True,
+                    "hold_empagliflozin": True,
+                    "glargine_units": 8,
+                    "q4h_poct_monitoring": True,
+                },
+            },
+        ).json()
+
+        assert payload["base_probability_72h"] == pytest.approx(0.1533, abs=5e-4)
+        assert payload["simulated_probability_72h"] == pytest.approx(0.0622, abs=5e-3)
+        assert payload["base_risk_score_100"] == 76
+        assert payload["simulated_risk_score_100"] == 39
+        assert payload["score_delta"] == -37
+
+    def test_ward_floor_beds_carry_the_index(self, client, predictions):
+        payload = client.get("/api/ward-floor").json()
+
+        assert len(payload["beds"]) == 35
+        for bed in payload["beds"]:
+            assert isinstance(bed["risk_score_100"], int)
+            assert 1 <= bed["risk_score_100"] <= 99
+            assert bed["risk_score_100"] == stage1_engine.compute_risk_score_100(
+                bed["probability_72h"]
+            )
+
+        by_id = {bed["bed_id"]: bed for bed in payload["beds"]}
+        # hero beds anchor to the live Stage 1 index
+        assert by_id["4A-03"]["risk_score_100"] == predictions["mrs-gupta"].risk_score_100 == 76
+        assert by_id["4B-02"]["risk_score_100"] == predictions["mr-patel"].risk_score_100 == 87
+        assert by_id["4A-07"]["risk_score_100"] == predictions["mrs-chen"].risk_score_100 == 14
+        # Mrs. Silva (18.4%) reads unmistakably critical on the 0-100 scale
+        assert by_id["4C-02"]["risk_score_100"] == 82
 
 
 # ---------------------------------------------------------------------------
@@ -460,6 +636,41 @@ class TestFastAPIEndpoints:
         for row in payload["cases"]:
             assert row["display_name"].strip()
             assert row["country_context"] in {"canada", "india"}
+
+    def test_api_risk_returns_raw_glucoguard_prediction(self, client):
+        """POST /api/risk is Noel's raw endpoint: calibrated probability verbatim."""
+
+        response = client.post(
+            "/api/risk",
+            json={
+                "age": 72, "sex": "F", "egfr": 19, "glucose_mmol_l": 4.3,
+                "meds": ["metformin", "glargine", "empagliflozin", "linagliptin"],
+                "other_med_classes": 2,
+            },
+        )
+        assert response.status_code == 200, response.text
+        payload = response.json()
+
+        # HOOKUP.md sanity table: Mrs. Gupta scores 0.1694 on this exact request
+        assert payload["probability"] == pytest.approx(0.1694, abs=5e-4)
+        assert payload["risk_band"] == "high"
+        assert payload["xgb"] == pytest.approx(0.3242, abs=5e-4)
+        assert payload["lr"] == pytest.approx(0.0146, abs=5e-4)
+        assert payload["relative_to_base_rate"] == pytest.approx(
+            payload["probability"] / 0.025, abs=1e-3
+        )
+        assert payload["top_drivers"] and all(
+            {"feature", "label", "log_odds", "missing"} <= set(d) for d in payload["top_drivers"]
+        )
+
+        # partial/empty requests stay valid: every GlucoGuard field is optional
+        minimal = client.post("/api/risk", json={"age": 65, "meds": ["metformin"], "sex": "M"})
+        assert minimal.status_code == 200, minimal.text
+        assert 0.0 < minimal.json()["probability"] < 1.0
+
+        empty = client.post("/api/risk", json={})
+        assert empty.status_code == 200, empty.text
+        assert 0.0 < empty.json()["probability"] < 1.0
 
     @requires_cohere
     def test_analyze_note_gupta(self, client):
@@ -639,6 +850,350 @@ class TestFastAPIEndpoints:
 
 
 # ---------------------------------------------------------------------------
+# 20b. Suraksha rebrand + P0/P1 regression guards
+# ---------------------------------------------------------------------------
+
+_DEVANAGARI = re.compile(r"[\u0900-\u097f]")
+
+_ACTION_FLOW_TYPES = {"hold", "reduce", "monitor", "rescue"}
+
+
+def _interventions_payload(actions: list[dict]) -> dict:
+    for action in actions:
+        if action["type"] == "set_interventions":
+            return action["payload"]
+    raise AssertionError(f"no set_interventions action in {actions!r}")
+
+
+class TestSurakshaFixes:
+    def test_demo_manifest_is_rebranded(self, client):
+        payload = client.get("/api/demo-manifest").json()
+        assert payload["demo_title"] == "Suraksha Guided Demo"
+
+        act3 = next(act for act in payload["acts"] if act["index"] == 3)
+        assert "15.3%" in act3["headline"]
+        assert "6.2%" in act3["headline"]
+
+        for act in payload["acts"]:
+            assert "GlycoBridge" not in act["headline"]
+            assert "GlycoBridge" not in act["presenter_cue"]
+
+    def test_static_card_scaffold_covers_every_language(self):
+        chrome_keys = (
+            "title", "keep_meds_heading", "paused_meds_heading", "warning_heading",
+            "emergency_line", "when_to_seek_help", "rescue_heading", "rescue_note",
+            "recheck_line", "footer_note",
+        )
+        for lang in ("hi", "pa", "gu", "fr"):
+            i18n = main_mod._CARD_I18N[lang]
+            for key in chrome_keys:
+                assert i18n[key].strip(), f"{lang}.{key} is empty"
+            assert len(i18n["warning_items"]) >= 3
+            assert len(i18n["rescue_items"]) == 3
+            for row in i18n["rescue_items"]:
+                assert row["item"].strip() and row["amount"].strip()
+            assert set(i18n["med_names"]) == {
+                "metformin", "empagliflozin", "sulfonylurea", "glargine", "linagliptin",
+            }
+            assert set(i18n["paused_instructions"]) == {
+                "metformin", "empagliflozin", "sulfonylurea", "glargine",
+            }
+            assert "Suraksha" in i18n["footer_note"]
+            assert "GlycoBridge" not in i18n["footer_note"]
+
+    def test_translate_discharge_hindi_is_fully_localized(self, client):
+        response = client.post(
+            "/api/translate-discharge",
+            json={"case_id": "mrs-gupta", "language": "hi"},
+        )
+        assert response.status_code == 200, response.text
+        payload = response.json()
+
+        assert payload["language"] == "hi"
+        assert payload["paused_meds"], "Gupta must have paused medications"
+        assert payload["rescue_items"], "rescue rows must be present"
+
+        for field in ("title", "patient_line", "plain_summary", "when_to_seek_help", "footer_note"):
+            assert _DEVANAGARI.search(payload[field]), f"{field} is not Hindi: {payload[field]!r}"
+
+        assert _DEVANAGARI.search(payload["paused_meds"][0]["instruction"]), (
+            f"paused instruction is not Hindi: {payload['paused_meds'][0]['instruction']!r}"
+        )
+        assert _DEVANAGARI.search(payload["warning_items"][0]), (
+            f"warning item is not Hindi: {payload['warning_items'][0]!r}"
+        )
+        assert _DEVANAGARI.search(payload["rescue_items"][0]["item"]), (
+            f"rescue item is not Hindi: {payload['rescue_items'][0]['item']!r}"
+        )
+        assert _DEVANAGARI.search(payload["rescue_items"][0]["amount"])
+        assert _DEVANAGARI.search(payload["emergency_line"])
+
+        # Clean patient line: no AI-filler clutter, no synthetic-case disclosure.
+        assert "synthetic teaching case" not in payload["patient_line"]
+        assert "Mrs. Gupta" in payload["patient_line"] or "गुप्ता" in payload["patient_line"]
+
+    def test_translate_discharge_offline_uses_localized_templates(self, client, monkeypatch):
+        """With Cohere down, every dynamic field must still come back in Hindi."""
+
+        from app.backend import schemas as schema_mod
+        from app.backend.cohere_service import TranslateLinesResult
+
+        def _offline_translate_batch(self, texts, target_language, force_refresh=False, strict=False):
+            telemetry = schema_mod.CohereTelemetry(
+                model="north-small-translate-1.0",
+                purpose="translate-lines",
+                latency_ms=0.0,
+                cache_hit=False,
+                success=False,
+            )
+            return TranslateLinesResult([""] * len(texts), telemetry)
+
+        monkeypatch.setattr(CohereService, "translate_batch", _offline_translate_batch)
+
+        payload = client.post(
+            "/api/translate-discharge",
+            json={"case_id": "mrs-gupta", "language": "hi"},
+        ).json()
+
+        for field in ("title", "patient_line", "plain_summary", "when_to_seek_help"):
+            assert _DEVANAGARI.search(payload[field]), f"{field} leaked English offline: {payload[field]!r}"
+        assert _DEVANAGARI.search(payload["paused_meds"][0]["instruction"])
+        assert _DEVANAGARI.search(payload["keep_meds"][0]["instruction"])
+        assert "synthetic teaching case" not in payload["plain_summary"]
+
+    @pytest.mark.parametrize("lang", ["hi", "pa", "gu", "fr"])
+    def test_translate_discharge_chrome_localized_all_languages(self, client, lang):
+        payload = client.post(
+            "/api/translate-discharge",
+            json={"case_id": "mr-patel", "language": lang},
+        ).json()
+        english_chrome = main_mod._CARD_I18N["en"]
+        assert payload["title"] != english_chrome["title"]
+        assert payload["warning_heading"] != english_chrome["warning_heading"]
+        assert payload["rescue_heading"] != english_chrome["rescue_heading"]
+        assert payload["footer_note"] != english_chrome["footer_note"]
+
+    def test_counterfactual_exposes_both_citation_keys(self, client):
+        response = client.post(
+            "/api/counterfactual",
+            json={
+                "case_id": "mrs-gupta",
+                "interventions": {
+                    "hold_metformin": True,
+                    "hold_empagliflozin": True,
+                    "q4h_poct_monitoring": True,
+                    "glargine_units": 8,
+                },
+                "synthesize_rationale": True,
+            },
+        )
+        assert response.status_code == 200, response.text
+        payload = response.json()
+
+        assert payload["simulated_probability_72h"] < payload["base_probability_72h"]
+        assert "citations" in payload
+        assert "rationale_citations" in payload
+        assert payload["citations"] == payload["rationale_citations"]
+        assert payload["citations"], "counterfactual must carry guideline evidence"
+        for row in payload["citations"]:
+            assert row["guideline"].strip()
+            assert row["passage"].strip()
+
+    def test_reasoning_audit_always_returns_citations(self, client):
+        response = client.post("/api/reasoning-audit", json={"case_id": "mrs-gupta"})
+        assert response.status_code == 200, response.text
+        payload = response.json()
+
+        assert payload["citations"], "audit citations must never be empty when passages exist"
+        for span in payload["citations"]:
+            assert span["passage_id"].strip()
+            assert span["source"].strip()
+            assert span["end"] >= span["start"] >= 0
+
+    def test_sniff_audio_type_recognizes_webm(self):
+        assert CohereService._sniff_audio_type(b"\x1a\x45\xdf\xa3" + b"\x00" * 32) == (
+            "audio/webm", "webm",
+        )
+        assert CohereService._sniff_audio_type(b"RIFF\x00\x00\x00\x00WAVEfmt ") == (
+            "audio/wav", "wav",
+        )
+
+    def test_transcode_falls_back_cleanly_without_ffmpeg(self, monkeypatch):
+        monkeypatch.setattr("app.backend.cohere_service.shutil.which", lambda _cmd: None)
+        assert CohereService._transcode_to_wav(b"\x1a\x45\xdf\xa3garbage", "webm") is None
+
+    def test_transcribe_sample_reports_sample_language(self, client):
+        response = client.post("/api/transcribe-sample", json={"language": "hi"})
+        assert response.status_code == 200, response.text
+        assert response.json()["sample_language"] == "en"
+
+    def test_regex_fallback_plan_extracts_glargine_10u(self):
+        summary, actions = main_mod._regex_fallback_plan(
+            "Hold metformin & empagliflozin, cut glargine to 10U, q4h POCT", "gupta"
+        )
+        plan = _interventions_payload(actions)
+        assert plan["glargine_units"] == 10
+        assert plan["hold_metformin"] is True
+        assert plan["hold_empagliflozin"] is True
+        assert plan["q4h_poct_monitoring"] is True
+        assert "glargine_units=10" in summary
+
+    @pytest.mark.parametrize(
+        ("transcript", "expected_units"),
+        [
+            ("reduce the basal insulin to twelve units", 12),
+            ("cut glargine to 8u", 8),
+            ("titrate lantus at 20 units", 20),
+            ("halve the glargine", 8),  # Gupta baseline 16 U/day -> 50%
+        ],
+    )
+    def test_regex_fallback_plan_glargine_variants(self, transcript, expected_units):
+        _, actions = main_mod._regex_fallback_plan(transcript, "gupta")
+        assert _interventions_payload(actions)["glargine_units"] == expected_units
+
+    @pytest.mark.parametrize(
+        ("case_id", "min_steps"),
+        [("mrs-gupta", 4), ("mr-patel", 4), ("mrs-chen", 3)],
+    )
+    def test_analyze_note_returns_structured_action_flow(self, client, case_id, min_steps):
+        response = client.post("/api/analyze-note", json={"case_id": case_id})
+        assert response.status_code == 200, response.text
+        flow = response.json()["action_flow"]
+
+        assert 3 <= len(flow) <= 4
+        assert len(flow) >= min_steps
+        assert "rescue" in {step["step_type"] for step in flow}
+        for step in flow:
+            assert step["id"].strip()
+            assert step["title"].strip()
+            assert step["detail"].strip()
+            assert step["step_type"] in _ACTION_FLOW_TYPES
+            citation_idx = step.get("citation_idx")
+            assert citation_idx is None or citation_idx >= 1
+        if case_id != "mrs-chen":  # the low-risk control has no medication levers
+            assert any(step.get("lever_key") for step in flow)
+
+
+# ---------------------------------------------------------------------------
+# 20c. Act 0 live intake: bundled page assets, health provenance, preset replay
+# ---------------------------------------------------------------------------
+
+
+class TestAct0IntakePipeline:
+    """Offline-safe guards for the 3-page PDF intake pinned by the frontend.
+
+    The Cohere parse layer is stubbed to "unreachable" so the preset path
+    replays the verbatim pp. 5-7 fallback markdown deterministically, exactly
+    like a demo machine with no CO_API_KEY and no network.
+    """
+
+    def test_intake_page_assets_are_served(self, client):
+        for name in ("mrs_gupta_note_p5.png", "mrs_gupta_note_p6.png", "mrs_gupta_note_p7.png"):
+            response = client.get(f"/api/assets/{name}")
+            assert response.status_code == 200, name
+            assert response.headers["content-type"].startswith("image/png"), name
+            assert response.content.startswith(b"\x89PNG\r\n\x1a\n"), name
+
+    def test_health_reports_stage1_provenance(self, client, monkeypatch):
+        class _StubService:
+            def is_configured(self) -> bool:
+                return False
+
+            def health_check(self) -> dict:
+                return {"configured": False, "ok": False, "models": {}}
+
+        monkeypatch.setattr(main_mod, "get_cohere_service", lambda: _StubService())
+
+        response = client.get("/api/health")
+        assert response.status_code == 200, response.text
+        payload = response.json()
+
+        metrics = payload["stage1_metrics"]
+        assert metrics["artifact_loaded"] is True
+        assert metrics["test_auroc"] == pytest.approx(0.827), (
+            "hidden-test AUROC must come straight from the GlucoGuard bundle metrics"
+        )
+        assert metrics["swap_ready"] is True
+        assert metrics["active_name"].strip()
+        assert metrics["artifact_path"].endswith("app/backend/glucoguard_model.json")
+        # Noel's official hidden-test metrics, reported accurately
+        assert metrics["model_format"] == "glucoguard-ensemble-v1"
+        assert metrics["auroc"] == pytest.approx(0.827)
+        assert metrics["r2"] == pytest.approx(0.150)
+        assert metrics["emax"] == pytest.approx(0.099)
+        assert metrics["eavg"] == pytest.approx(0.014)
+        assert metrics["ece"] == pytest.approx(0.014)
+        assert metrics["slope"] == pytest.approx(1.326)
+        assert "GlucoGuard" in metrics["source"] and "0.827" in metrics["source"]
+        assert payload["assets"]["intake_pages"] is True
+
+    def test_intake_preset_replays_offline_pipeline(self, client, monkeypatch):
+        class _OfflineService:
+            def parse_document(self, image_bytes, force_refresh=False, strict=False):
+                telemetry = CohereTelemetry(
+                    model="parse-v5.0",
+                    purpose="parse",
+                    latency_ms=0.0,
+                    cache_hit=False,
+                    success=False,
+                )
+                return ParseResult("", telemetry)
+
+        monkeypatch.setattr(main_mod, "get_cohere_service", lambda: _OfflineService())
+
+        response = client.post("/api/intake-admission-pdf", json={"preset": "mrs_gupta_pdf"})
+        assert response.status_code == 200, response.text
+        payload = response.json()
+
+        assert payload["mode"] == "fallback"
+        assert payload["source_title"].strip()
+        assert payload["total_latency_ms"] >= 0
+
+        assert [page["page_number"] for page in payload["pages"]] == [5, 6, 7]
+        for page in payload["pages"]:
+            assert page["image_url"].startswith("/api/assets/mrs_gupta_note_p"), page
+            assert page["label"].strip()
+            assert page["markdown_snippet"].strip()
+            assert page["highlights"], f"page {page['page_number']} has no highlights"
+
+        assert [stage["id"] for stage in payload["stages"]] == [
+            "document", "parse", "extract", "stage1",
+        ]
+        for stage in payload["stages"]:
+            assert stage["status"] == "done"
+            assert stage["latency_ms"] >= 0
+            assert stage["metric"].strip()
+
+        assert [group["group"] for group in payload["extracted_groups"]] == [
+            "Glycemic Trap", "Renal & Intake Stress", "Active Diabetes Meds",
+        ]
+        for group in payload["extracted_groups"]:
+            assert group["items"]
+            for item in group["items"]:
+                assert item["label"].strip() and item["value"].strip()
+                assert item["page"] in {5, 6, 7}
+                assert item["flag"] in {"danger", "teal", "neutral"}
+
+        assert payload["combined_markdown"].strip()
+        assert payload["stage1_model"]["test_auroc"] == pytest.approx(0.827)
+        assert payload["stage1_model"]["artifact_path"].endswith(
+            "app/backend/glucoguard_model.json"
+        )
+        assert payload["stage1_model"]["swap_ready"].strip()
+
+        result = payload["stage1_result"]
+        assert 0.0 < result["probability_72h"] < 1.0
+        low, high = result["conformal_interval_90"]
+        assert 0.0 <= low <= result["probability_72h"] <= high <= 1.0
+        assert result["peak_risk_window"].strip()
+        assert result["severity"] in {"critical", "caution", "stable", "info"}
+
+    def test_intake_rejects_unknown_preset(self, client):
+        response = client.post("/api/intake-admission-pdf", json={"preset": "no_such_preset"})
+        assert response.status_code == 422
+
+
+# ---------------------------------------------------------------------------
 # 21-22. Guideline corpus integrity + live retrieval
 # ---------------------------------------------------------------------------
 
@@ -782,3 +1337,723 @@ class TestCohereChatCitations:
             assert citation.source in doc_sources
 
         assert any(citation.text.strip() for citation in result.citations)
+
+
+# ---------------------------------------------------------------------------
+# 24. Act 0 pinned contract, 6-act manifest and the upload path
+# ---------------------------------------------------------------------------
+
+_INTAKE_RESPONSE_KEYS = {
+    "source_title",
+    "mode",
+    "total_latency_ms",
+    "pages",
+    "stages",
+    "extracted_groups",
+    "combined_markdown",
+    "stage1_model",
+    "stage1_result",
+}
+_INTAKE_PAGE_KEYS = {"page_number", "label", "image_url", "markdown_snippet", "highlights"}
+_INTAKE_STAGE_KEYS = {"id", "label", "model", "status", "latency_ms", "metric"}
+_INTAKE_ITEM_KEYS = {"label", "value", "page", "flag"}
+_INTAKE_MODEL_KEYS = {
+    "active_name", "artifact_path", "cv_auroc", "test_auroc",
+    "test_r2", "test_eavg", "test_slope", "swap_ready",
+}
+_INTAKE_RESULT_KEYS = {
+    "probability_72h", "conformal_interval_90", "peak_risk_window", "severity",
+}
+
+
+def _offline_parse_service():
+    """A Cohere stand-in whose parse-v5.0 calls always fail (offline demo mode)."""
+
+    class _OfflineService:
+        def parse_document(self, image_bytes, force_refresh=False, strict=False):
+            telemetry = CohereTelemetry(
+                model="parse-v5.0",
+                purpose="parse",
+                latency_ms=0.0,
+                cache_hit=False,
+                success=False,
+            )
+            return ParseResult("", telemetry)
+
+    return _OfflineService()
+
+
+class TestAct0PinnedContract:
+    def test_preset_json_is_the_exact_pinned_contract(self, client, monkeypatch):
+        monkeypatch.setattr(main_mod, "get_cohere_service", _offline_parse_service)
+
+        response = client.post(
+            "/api/intake-admission-pdf",
+            json={"preset": "mrs_gupta_pdf", "force_live": False},
+        )
+        assert response.status_code == 200, response.text
+        payload = response.json()
+
+        assert set(payload) == _INTAKE_RESPONSE_KEYS, sorted(set(payload))
+        assert payload["source_title"] == "Diabetes Challenge.pdf · pp. 5–7 (Mrs. Gupta)"
+        assert payload["mode"] == "fallback"
+        assert isinstance(payload["total_latency_ms"], int) and payload["total_latency_ms"] >= 0
+
+        assert len(payload["pages"]) == 3
+        for page in payload["pages"]:
+            assert set(page) == _INTAKE_PAGE_KEYS, sorted(set(page))
+            number = page["page_number"]
+            assert number in {5, 6, 7}
+            assert page["image_url"] == f"/api/assets/mrs_gupta_note_p{number}.png"
+            assert page["markdown_snippet"].strip()
+            assert page["highlights"] and all(line.strip() for line in page["highlights"])
+
+        assert len(payload["stages"]) == 4
+        assert [stage["id"] for stage in payload["stages"]] == [
+            "document", "parse", "extract", "stage1",
+        ]
+        for stage in payload["stages"]:
+            assert set(stage) == _INTAKE_STAGE_KEYS, sorted(set(stage))
+            assert stage["status"] == "done"
+            assert isinstance(stage["latency_ms"], int) and stage["latency_ms"] >= 0
+            assert stage["model"].strip() and stage["metric"].strip()
+
+        assert len(payload["extracted_groups"]) == 3
+        assert [group["group"] for group in payload["extracted_groups"]] == [
+            "Glycemic Trap", "Renal & Intake Stress", "Active Diabetes Meds",
+        ]
+        for group in payload["extracted_groups"]:
+            assert group["items"], group["group"]
+            for item in group["items"]:
+                assert set(item) == _INTAKE_ITEM_KEYS, sorted(set(item))
+                assert item["flag"] in {"danger", "teal", "neutral"}
+                assert item["page"] in {5, 6, 7}
+
+        assert payload["combined_markdown"].strip()
+
+        model = payload["stage1_model"]
+        assert set(model) == _INTAKE_MODEL_KEYS, sorted(set(model))
+        assert model["active_name"] == "GlucoGuard Ensemble"
+        assert model["artifact_path"] == "app/backend/glucoguard_model.json"
+        assert model["cv_auroc"] is None
+        assert model["test_auroc"] == pytest.approx(0.827)
+        assert model["test_r2"] == pytest.approx(0.150)
+        assert model["test_eavg"] == pytest.approx(0.014)
+        assert model["test_slope"] == pytest.approx(1.326)
+        assert model["swap_ready"].strip()
+
+        result = payload["stage1_result"]
+        assert set(result) == _INTAKE_RESULT_KEYS, sorted(set(result))
+        # The intake must hand off the *real* Stage 1 engine value, not a mock.
+        expected = stage1_engine.predict_hypoglycemia(
+            SYNTHETIC_CASES["mrs-gupta"].features, case_id="mrs-gupta"
+        )
+        assert result["probability_72h"] == pytest.approx(expected.probability_72h)
+        assert result["conformal_interval_90"] == pytest.approx(expected.conformal_interval_90)
+        assert result["peak_risk_window"] == expected.peak_risk_window
+        assert result["severity"] == "critical"
+
+    def test_preset_runs_the_real_parse_cache(self, client):
+        """No stub: the live/cached parse-v5.0 path must also honour the contract."""
+
+        response = client.post("/api/intake-admission-pdf", json={"preset": "mrs_gupta_pdf"})
+        assert response.status_code == 200, response.text
+        payload = response.json()
+
+        assert set(payload) == _INTAKE_RESPONSE_KEYS
+        assert payload["mode"] in {"live", "cached", "fallback"}
+        assert [page["page_number"] for page in payload["pages"]] == [5, 6, 7]
+        assert 0.0 < payload["stage1_result"]["probability_72h"] < 1.0
+
+    def test_upload_png_returns_the_same_contract(self, client, monkeypatch):
+        def _fake_parse(self, image_bytes, force_refresh=False, strict=False):
+            markdown = (
+                "| Investigation | Result |\n| --- | --- |\n"
+                "| Random blood glucose | 4.3 mmol/L |\n"
+                "| Creatinine | 234 µmol/L |\n"
+                "| Estimated GFR | 19 |\n"
+            )
+            telemetry = CohereTelemetry(
+                model="parse-v5.0", purpose="parse", latency_ms=1.0,
+                cache_hit=False, success=True,
+            )
+            return ParseResult(markdown, telemetry)
+
+        monkeypatch.setattr(CohereService, "parse_document", _fake_parse)
+        monkeypatch.setattr(main_mod, "_extract_features_from_note", lambda note_text: {})
+
+        image = LAB_SLIP_PATH.read_bytes()
+        response = client.post(
+            "/api/intake-admission-pdf",
+            files={"file": ("admission-note.png", image, "image/png")},
+        )
+        assert response.status_code == 200, response.text
+        payload = response.json()
+
+        assert set(payload) == _INTAKE_RESPONSE_KEYS
+        assert payload["mode"] == "live"
+        assert payload["source_title"].startswith("admission-note.png")
+        assert len(payload["pages"]) == 1
+        assert payload["pages"][0]["image_url"].startswith("data:image/png;base64,")
+        assert payload["stage1_result"]["probability_72h"] > 0.0
+        assert payload["stage1_model"]["test_auroc"] == pytest.approx(0.827)
+
+    def test_upload_rejects_unsupported_types(self, client):
+        response = client.post(
+            "/api/intake-admission-pdf",
+            files={"file": ("notes.txt", b"not a document", "text/plain")},
+        )
+        assert response.status_code == 422
+
+    def test_demo_manifest_is_a_six_act_flow_starting_with_live_intake(self, client):
+        payload = client.get("/api/demo-manifest").json()
+
+        assert payload["flow"] == [
+            "live-intake", "risk-reveal", "lens-rerank",
+            "bedside-orders", "patient-bridge", "glass-box",
+        ]
+        assert [act["id"] for act in payload["acts"]] == payload["flow"]
+        assert [act["flow_index"] for act in payload["acts"]] == [1, 2, 3, 4, 5, 6]
+
+        intake = payload["acts"][0]
+        assert intake["endpoints"] == ["/api/intake-admission-pdf"]
+        assert intake["cohere_models"] == ["parse-v5.0"]
+        assert intake["default_case_id"] == "mrs-gupta"
+
+        # Backward compatibility: the legacy 5-act rail indexes are unchanged.
+        legacy = {act["id"]: act["index"] for act in payload["acts"]}
+        assert legacy["risk-reveal"] == 1
+        assert legacy["bedside-orders"] == 3
+        assert legacy["glass-box"] == 5
+
+    def test_stage1_reload_reads_the_artifact_from_disk(self, client):
+        response = client.post("/api/stage1-reload")
+        assert response.status_code == 200, response.text
+        payload = response.json()
+
+        assert payload["reloaded"] is True
+        assert payload["artifact_loaded"] is True
+        assert payload["test_auroc"] == pytest.approx(0.827)
+        assert payload["swap_ready"] is True
+
+
+# ---------------------------------------------------------------------------
+# 21. Risk-stratified monitoring cadence (Act 3 step-down + plan card)
+# ---------------------------------------------------------------------------
+
+
+class TestMonitoringCadence:
+    """The four clinical tiers, their boundaries, and the safety override."""
+
+    @pytest.mark.parametrize(
+        ("probability", "tier", "poc_prefix"),
+        [
+            (0.55, "critical", "q1–2h"),
+            (0.12, "severe", "q2–4h"),
+            (0.05, "moderate", "q4–6h"),
+            (0.02, "low", "q6–8h"),
+        ],
+    )
+    def test_all_four_tiers(self, probability, tier, poc_prefix):
+        cadence = stage1_engine.compute_monitoring_cadence(probability)
+
+        assert cadence["tier"] == tier
+        assert cadence["poc_interval"].startswith(poc_prefix)
+        assert cadence["label"].strip()
+        assert cadence["lab_interval"].strip()
+        assert cadence["labs_recommended"] and all(row.strip() for row in cadence["labs_recommended"])
+        assert cadence["escalation"].strip()
+        # Exact frontend MonitoringCadence contract: six keys, no more.
+        assert set(cadence) == {
+            "tier", "label", "poc_interval", "lab_interval", "labs_recommended", "escalation",
+        }
+
+    @pytest.mark.parametrize(
+        ("probability", "tier"),
+        [
+            (0.15, "critical"),  # >= 6x the 2.5% GIM base rate (inclusive bound)
+            (0.08, "severe"),    # action threshold bound
+            (0.04, "moderate"),  # 1.6x base rate bound
+            (0.0399, "low"),
+            (0.0, "low"),
+            (1.0, "critical"),
+        ],
+    )
+    def test_tier_boundaries_are_inclusive(self, probability, tier):
+        assert stage1_engine.compute_monitoring_cadence(probability)["tier"] == tier
+
+    def test_critical_safety_flag_escalates_one_tier(self):
+        cadence = stage1_engine.compute_monitoring_cadence(
+            0.05, [{"code": "HYPO_DOCUMENTED", "severity": "critical"}]
+        )
+
+        assert cadence["tier"] == "severe"
+        assert cadence["poc_interval"].startswith("q2–4h")
+
+    def test_non_critical_flag_does_not_escalate(self):
+        cadence = stage1_engine.compute_monitoring_cadence(
+            0.05, [{"code": "POOR_INTAKE", "severity": "high"}]
+        )
+
+        assert cadence["tier"] == "moderate"
+
+    def test_escalation_never_exceeds_critical(self):
+        cadence = stage1_engine.compute_monitoring_cadence(
+            0.55, [{"code": "HYPO_DOCUMENTED", "severity": "critical"}]
+        )
+
+        assert cadence["tier"] == "critical"
+
+
+class TestCadenceOnAnalyzeNote:
+    """`POST /api/analyze-note` must expose and act on the cadence."""
+
+    def test_gupta_is_critical_with_intensive_orders(self, client):
+        response = client.post("/api/analyze-note", json={"case_id": "mrs-gupta"})
+        assert response.status_code == 200, response.text
+        payload = response.json()
+
+        cadence = payload["monitoring_cadence"]
+        assert cadence["tier"] == "critical"
+        assert cadence["poc_interval"] == "q1–2h POC glucose"
+        assert cadence["lab_interval"] == "q4–6h BMP / Cr / K+"
+        assert payload["stage1"]["monitoring_cadence"]["tier"] == "critical"
+
+        orders = " | ".join(row["order"] for row in payload["lab_orders"])
+        assert "q1–2h" in orders, orders
+        assert "q4–6h" in orders, orders
+
+        monitor = [step for step in payload["action_flow"] if step["step_type"] == "monitor"]
+        assert monitor, payload["action_flow"]
+        assert any("q1–2h" in step["title"] for step in monitor), monitor
+
+    def test_chen_is_low_with_routine_orders(self, client):
+        response = client.post("/api/analyze-note", json={"case_id": "mrs-chen"})
+        assert response.status_code == 200, response.text
+        payload = response.json()
+
+        cadence = payload["monitoring_cadence"]
+        assert cadence["tier"] == "low"
+        assert cadence["poc_interval"] == "q6–8h routine"
+        assert cadence["lab_interval"] == "Routine / PRN"
+
+        orders = " | ".join(row["order"] for row in payload["lab_orders"])
+        assert "q6–8h" in orders, orders
+        assert "q1–2h" not in orders, orders
+
+
+class TestCadenceOnCounterfactual:
+    """All four Gupta levers step the cadence down critical -> moderate."""
+
+    def test_all_four_levers_step_cadence_down(self, client):
+        response = client.post(
+            "/api/counterfactual",
+            json={
+                "case_id": "mrs-gupta",
+                "interventions": {
+                    "hold_metformin": True,
+                    "hold_empagliflozin": True,
+                    "glargine_units": 8,
+                    "q4h_poct_monitoring": True,
+                },
+            },
+        )
+        assert response.status_code == 200, response.text
+        payload = response.json()
+
+        # Calibrated GlucoGuard scale: 15.3% -> ~6.2%, crossing below the 8% action threshold
+        assert payload["base_probability_72h"] == pytest.approx(0.1533, abs=5e-4)
+        assert payload["simulated_probability_72h"] == pytest.approx(0.0622, abs=5e-3)
+
+        assert payload["base_monitoring_cadence"]["tier"] == "critical"
+        assert payload["base_monitoring_cadence"]["poc_interval"] == "q1–2h POC glucose"
+
+        simulated = payload["monitoring_cadence"]
+        assert simulated["tier"] == "moderate"
+        assert simulated["poc_interval"] == "q4–6h (AC + HS)"
+        assert payload["cadence_step_down"] is True
+
+    def test_zero_levers_keep_the_critical_tier(self, client):
+        response = client.post(
+            "/api/counterfactual",
+            json={"case_id": "mrs-gupta", "interventions": {}},
+        )
+        assert response.status_code == 200, response.text
+        payload = response.json()
+
+        assert payload["monitoring_cadence"]["tier"] == "critical"
+        assert payload["base_monitoring_cadence"]["tier"] == "critical"
+        assert payload["cadence_step_down"] is False
+
+
+# ---------------------------------------------------------------------------
+# 22. Ward command centre fleet (35 synthetic beds, 4 wards)
+# ---------------------------------------------------------------------------
+
+
+class TestWardFloor:
+    def test_full_floor_shape_and_census(self, client):
+        response = client.get("/api/ward-floor")
+        assert response.status_code == 200, response.text
+        payload = response.json()
+
+        assert [ward["id"] for ward in payload["wards"]] == ["4A", "4B", "4C", "4D"]
+        assert len(payload["beds"]) == 35
+        # Calibrated GlucoGuard scale (2.5% GIM base rate): 3 critical, 3 severe,
+        # 6 moderate, 23 low.
+        assert payload["counts"] == {
+            "total": 35, "critical": 3, "severe": 3, "moderate": 6, "low": 23,
+        }
+        assert sum(ward["total_beds"] for ward in payload["wards"]) == 35
+
+        for ward in payload["wards"]:
+            assert ward["name"].strip()
+            assert ward["subtitle"].strip()
+            assert ward["attending"].strip()
+            tier_sum = (
+                ward["critical_count"] + ward["severe_count"]
+                + ward["moderate_count"] + ward["low_count"]
+            )
+            assert tier_sum == ward["total_beds"]
+
+        for bed in payload["beds"]:
+            assert bed["ward"] in {"4A", "4B", "4C", "4D"}
+            assert bed["bed_id"].startswith(bed["ward"])
+            assert bed["room"].strip()
+            assert bed["patient_name"].strip()
+            assert bed["age_sex"].strip()
+            assert bed["diagnosis"].strip()
+            assert 0.0 <= bed["probability_72h"] <= 1.0
+            assert bed["monitoring_cadence"]["tier"] == bed["risk_tier"]
+            assert len(bed["top_drivers"]) == 3
+            assert all(3 <= len(driver.split()) <= 5 for driver in bed["top_drivers"]), bed
+            assert bed["sms_alert_recommended"] == (bed["risk_tier"] in {"critical", "severe"})
+            assert bed["admission_glucose_mmol"] > 0
+            assert bed["egfr"] > 0
+            assert bed["peak_window"] in {"0-8h", "8-24h", "24-72h"}
+
+    def test_hero_beds_anchor_to_live_stage1_scores(self, client, predictions):
+        payload = client.get("/api/ward-floor").json()
+        by_id = {bed["bed_id"]: bed for bed in payload["beds"]}
+
+        anchors = {
+            "4A-03": ("mrs-gupta", "Mrs. Gupta", "critical"),
+            "4A-07": ("mrs-chen", "Mrs. Chen", "low"),
+            "4B-02": ("mr-patel", "Mr. Patel", "critical"),
+        }
+        for bed_id, (case_id, name, tier) in anchors.items():
+            bed = by_id[bed_id]
+            assert bed["case_id"] == case_id
+            assert bed["patient_name"] == name
+            assert bed["ward"] == bed_id.split("-")[0]
+            assert bed["risk_tier"] == tier
+            assert bed["probability_72h"] == pytest.approx(
+                predictions[case_id].probability_72h, abs=1e-4
+            )
+            assert bed["monitoring_cadence"]["tier"] == tier
+            assert bed["sms_alert_recommended"] is (tier in {"critical", "severe"})
+
+        assert by_id["4A-03"]["monitoring_cadence"]["poc_interval"] == "q1–2h POC glucose"
+        assert by_id["4A-07"]["monitoring_cadence"]["poc_interval"] == "q6–8h routine"
+        assert by_id["4B-02"]["probability_72h"] == pytest.approx(0.2217, abs=5e-3)
+
+    def test_ward_filter_slices_beds_and_counts(self, client):
+        response = client.get("/api/ward-floor", params={"ward": "4A"})
+        assert response.status_code == 200, response.text
+        payload = response.json()
+
+        assert [ward["id"] for ward in payload["wards"]] == ["4A"]
+        assert len(payload["beds"]) == 10
+        assert all(bed["ward"] == "4A" for bed in payload["beds"])
+        assert payload["counts"] == {
+            "total": 10, "critical": 1, "severe": 1, "moderate": 3, "low": 5,
+        }
+        assert payload["wards"][0]["total_beds"] == 10
+
+    def test_unknown_ward_is_a_clean_404(self, client):
+        response = client.get("/api/ward-floor", params={"ward": "9Z"})
+        assert response.status_code == 404
+        assert "9Z" in response.json()["detail"]
+
+    def test_module_helpers_agree_with_the_endpoint(self, client):
+        payload = client.get("/api/ward-floor").json()
+
+        assert len(ward_fleet.list_beds()) == 35
+        assert ward_fleet.get_bed("4A", "4A-03")["case_id"] == "mrs-gupta"
+        assert ward_fleet.get_bed_by_id("4B-02")["case_id"] == "mr-patel"
+        assert ward_fleet.get_bed_by_id("nope") is None
+        assert ward_fleet.counts_for(payload["beds"]) == payload["counts"]
+
+
+# ---------------------------------------------------------------------------
+# 23. Physician SMS escalation (simulated + mocked Twilio + history ring)
+# ---------------------------------------------------------------------------
+
+
+_SMS_ENV_KEYS = (
+    "TWILIO_ACCOUNT_SID",
+    "TWILIO_AUTH_TOKEN",
+    "TWILIO_FROM_NUMBER",
+    "TEXTBELT_API_KEY",
+    "NTFY_TOPIC",
+    "ALERT_DEFAULT_PHONE",
+)
+
+
+class _FakeHttpResponse:
+    """Minimal urlopen() stand-in for the mocked Twilio POST."""
+
+    def __init__(self, payload, status=201):
+        self._payload = payload
+        self.status = status
+
+    def read(self):
+        return json.dumps(self._payload).encode()
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exc_info):
+        return False
+
+
+class TestSmsEscalation:
+    @pytest.fixture(autouse=True)
+    def _clean_sms(self, monkeypatch):
+        sms_service.reset_history()
+        for key in _SMS_ENV_KEYS:
+            monkeypatch.delenv(key, raising=False)
+        yield
+        sms_service.reset_history()
+
+    def test_simulated_mode_formats_and_records_the_page(self, client):
+        response = client.post(
+            "/api/alerts/sms",
+            json={"bed_id": "4A-03", "to_phone": "+15551234567"},
+        )
+        assert response.status_code == 200, response.text
+        payload = response.json()
+
+        assert payload["status"] == "simulated"
+        assert payload["provider"] == "simulated"
+        assert payload["message_id"].startswith("SM_SIM_")
+        assert payload["to_phone"] == "+15551234567"
+        assert payload["detail"] == (
+            "Simulated SMS delivery — add TWILIO_* or NTFY_TOPIC to .env for live carrier push"
+        )
+        assert payload["body"] == (
+            "[SURAKSHA CRITICAL] Ward 4A Rm 4A-03 (Mrs. Gupta): "
+            "Risk Score 76/100 (15.3% 72h prob) | "
+            "Cadence: q1–2h POC glucose. Review basal insulin & hold sick-day agents in Suraksha."
+        )
+        assert payload["sent_at"].endswith("+00:00")
+
+        history = client.get("/api/alerts/sms/history")
+        assert history.status_code == 200
+        rows = history.json()
+        assert isinstance(rows, list)
+        assert len(rows) == 1
+        assert rows[0]["message_id"] == payload["message_id"]
+        assert rows[0]["body"] == payload["body"]
+
+        floor = client.get("/api/ward-floor").json()
+        bed = next(row for row in floor["beds"] if row["bed_id"] == "4A-03")
+        assert bed["last_sms_sent_at"] == payload["sent_at"]
+
+    def test_normalize_phone_e164_strict_forms(self):
+        assert sms_service.normalize_phone_e164("+1-647-285-0749") == "+16472850749"
+        assert sms_service.normalize_phone_e164("(647) 285-0749") == "+16472850749"
+        assert sms_service.normalize_phone_e164("647 285 0749") == "+16472850749"
+        assert sms_service.normalize_phone_e164("16472850749") == "+16472850749"
+
+    def test_send_alert_normalizes_the_recipient_for_history_and_carriers(self, client):
+        response = client.post(
+            "/api/alerts/sms",
+            json={"bed_id": "4A-03", "to_phone": "+1-647-285-0749"},
+        )
+        assert response.status_code == 200, response.text
+        payload = response.json()
+
+        # recorded history and any carrier both see clean E.164
+        assert payload["to_phone"] == "+16472850749"
+        assert "Risk Score 76/100 (15.3% 72h prob)" in payload["body"]
+        rows = client.get("/api/alerts/sms/history").json()
+        assert rows[0]["to_phone"] == "+16472850749"
+
+    def test_custom_note_and_low_risk_cadence_in_body(self, client):
+        response = client.post(
+            "/api/alerts/sms",
+            json={
+                "bed_id": "4A-07",
+                "to_phone": "+15551234567",
+                "custom_note": "Family meeting at 16:00.",
+            },
+        )
+        assert response.status_code == 200, response.text
+        payload = response.json()
+
+        assert payload["body"].startswith("[SURAKSHA LOW] Ward 4A Rm 4A-07 (Mrs. Chen)")
+        assert "Cadence: q6–8h routine." in payload["body"]
+        assert payload["body"].endswith("Family meeting at 16:00.")
+
+    def test_mocked_twilio_http_post(self, client, monkeypatch):
+        monkeypatch.setenv("TWILIO_ACCOUNT_SID", "AC_test_sid")
+        monkeypatch.setenv("TWILIO_AUTH_TOKEN", "test_token")
+        monkeypatch.setenv("TWILIO_FROM_NUMBER", "+15550001111")
+        captured: list[dict] = []
+
+        def fake_urlopen(request, timeout=None):
+            captured.append({
+                "url": request.full_url,
+                "headers": {key.lower(): value for key, value in request.header_items()},
+                "data": request.data.decode(),
+                "timeout": timeout,
+            })
+            return _FakeHttpResponse({"sid": "SM_TEST_123", "status": "queued"})
+
+        monkeypatch.setattr(sms_service.urllib.request, "urlopen", fake_urlopen)
+
+        response = client.post(
+            "/api/alerts/sms",
+            json={"bed_id": "4B-02", "to_phone": "+15557654321"},
+        )
+        assert response.status_code == 200, response.text
+        payload = response.json()
+
+        assert payload["status"] == "sent"
+        assert payload["provider"] == "twilio"
+        assert payload["message_id"] == "SM_TEST_123"
+        assert "Twilio accepted message SM_TEST_123" in payload["detail"]
+
+        assert len(captured) == 1
+        call = captured[0]
+        assert call["url"] == (
+            "https://api.twilio.com/2010-04-01/Accounts/AC_test_sid/Messages.json"
+        )
+        assert call["timeout"] == sms_service.HTTP_TIMEOUT_SECONDS
+        assert call["headers"]["authorization"].startswith("Basic ")
+        assert "application/x-www-form-urlencoded" in call["headers"]["content-type"]
+
+        from urllib.parse import parse_qs
+
+        form = parse_qs(call["data"])
+        assert form["To"] == ["+15557654321"]
+        assert form["From"] == ["+15550001111"]
+        assert form["Body"][0].startswith("[SURAKSHA CRITICAL] Ward 4B Rm 4B-02 (Mr. Patel)")
+        assert "Risk Score 87/100 (22.2% 72h prob)" in form["Body"][0]
+
+    def test_twilio_wins_over_ntfy(self, client, monkeypatch):
+        monkeypatch.setenv("TWILIO_ACCOUNT_SID", "AC_test_sid")
+        monkeypatch.setenv("TWILIO_AUTH_TOKEN", "test_token")
+        monkeypatch.setenv("TWILIO_FROM_NUMBER", "+15550001111")
+        monkeypatch.setenv("NTFY_TOPIC", "suraksha-test")
+        monkeypatch.setattr(
+            sms_service.urllib.request,
+            "urlopen",
+            lambda request, timeout=None: _FakeHttpResponse({"sid": "SM_PRIORITY"}),
+        )
+
+        payload = client.post(
+            "/api/alerts/sms",
+            json={"bed_id": "4A-03", "to_phone": "+15557654321"},
+        ).json()
+
+        assert payload["provider"] == "twilio"
+        assert payload["message_id"] == "SM_PRIORITY"
+
+    def test_failed_carrier_returns_502_and_is_recorded(self, client, monkeypatch):
+        monkeypatch.setenv("TWILIO_ACCOUNT_SID", "AC_test_sid")
+        monkeypatch.setenv("TWILIO_AUTH_TOKEN", "test_token")
+        monkeypatch.setenv("TWILIO_FROM_NUMBER", "+15550001111")
+
+        def boom(request, timeout=None):
+            raise sms_service.urllib.error.URLError("carrier down")
+
+        monkeypatch.setattr(sms_service.urllib.request, "urlopen", boom)
+
+        response = client.post(
+            "/api/alerts/sms",
+            json={"bed_id": "4A-03", "to_phone": "+15557654321"},
+        )
+        assert response.status_code == 502, response.text
+        payload = response.json()
+        assert payload["status"] == "failed"
+        assert payload["provider"] == "twilio"
+
+        rows = client.get("/api/alerts/sms/history").json()
+        assert rows[0]["status"] == "failed"
+
+    def test_history_ring_buffer_caps_at_fifty(self, client):
+        for _ in range(55):
+            response = client.post(
+                "/api/alerts/sms",
+                json={"probability_72h": 0.5, "to_phone": "+15551234567"},
+            )
+            assert response.status_code == 200, response.text
+
+        rows = client.get("/api/alerts/sms/history").json()
+        assert len(rows) == sms_service.RING_SIZE == 50
+        assert len({row["message_id"] for row in rows}) == 50
+
+    def test_unknown_bed_and_missing_input_are_rejected(self, client):
+        assert client.post(
+            "/api/alerts/sms", json={"bed_id": "9Z-99", "to_phone": "+15551234567"}
+        ).status_code == 404
+        assert client.post(
+            "/api/alerts/sms", json={"ward": "4A", "room": "4A-99", "to_phone": "+15551234567"}
+        ).status_code == 404
+        assert client.post(
+            "/api/alerts/sms", json={"to_phone": "+15551234567"}
+        ).status_code == 422
+
+    def test_ntfy_mobile_push_transport(self, client, monkeypatch):
+        monkeypatch.setenv("NTFY_TOPIC", "suraksha-demo")
+        captured: dict = {}
+
+        def fake_urlopen(request, timeout=None):
+            captured.update({
+                "url": request.full_url,
+                "headers": {key.lower(): value for key, value in request.header_items()},
+                "data": request.data.decode(),
+                "timeout": timeout,
+            })
+            return _FakeHttpResponse({"id": "ntfy_abc123"})
+
+        monkeypatch.setattr(sms_service.urllib.request, "urlopen", fake_urlopen)
+
+        payload = client.post(
+            "/api/alerts/sms",
+            json={"bed_id": "4B-02", "to_phone": "+15557654321"},
+        ).json()
+
+        assert payload["status"] == "sent"
+        assert payload["provider"] == "ntfy"
+        assert payload["message_id"] == "ntfy_abc123"
+        assert captured["url"] == "https://ntfy.sh/suraksha-demo"
+        assert captured["headers"]["priority"] == "5"
+        assert "SURAKSHA CRITICAL" in captured["headers"]["title"]
+        assert "Ward 4B Rm 4B-02" in captured["headers"]["title"]
+        assert captured["data"].startswith("[SURAKSHA CRITICAL]")
+
+    def test_textbelt_transport_and_priority_over_ntfy(self, client, monkeypatch):
+        monkeypatch.setenv("TEXTBELT_API_KEY", "tb_test_key")
+        monkeypatch.setenv("NTFY_TOPIC", "suraksha-demo")
+        captured: dict = {}
+
+        def fake_urlopen(request, timeout=None):
+            captured.update({"url": request.full_url, "data": request.data.decode()})
+            return _FakeHttpResponse({"success": True, "textId": "12345", "quotaRemaining": 99})
+
+        monkeypatch.setattr(sms_service.urllib.request, "urlopen", fake_urlopen)
+
+        payload = client.post(
+            "/api/alerts/sms",
+            json={"bed_id": "4A-07", "to_phone": "+15557654321"},
+        ).json()
+
+        assert payload["status"] == "sent"
+        assert payload["provider"] == "textbelt"
+        assert payload["message_id"] == "12345"
+        assert captured["url"] == "https://textbelt.com/text"
+        assert "key=tb_test_key" in captured["data"]
+        assert "phone=%2B15557654321" in captured["data"]

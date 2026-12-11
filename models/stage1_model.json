@@ -29,6 +29,14 @@
     "auprc": 0.2293,
     "brier": 0.0206,
     "ece": 0.0012,
-    "source": "HDN GIM Stage 1 Champion v3 (n=5192, 5-fold Grouped CV)"
+    "source": "HDN GIM Stage 1 Champion v3 (n=5192, 5-fold Grouped CV)",
+    "eval_set": "Official hidden test set (HDN GIM 2026)",
+    "test_auroc": 0.784,
+    "test_r2": 0.102,
+    "test_eavg": 0.013,
+    "test_slope": 1.357,
+    "model_slot": "HDN Champion v3 (temporary — Noel C=0.827 drop-in ready)",
+    "swap_ready": true,
+    "swap_ready_label": "Noel C=0.827 drop-in ready"
   }
 }
