@@ -124,6 +124,21 @@ export function findCase(cases: CaseSummary[], id: string): CaseSummary | undefi
 }
 
 /**
+ * E.164 phone normalizer — strip spaces, dashes, parentheses and dots so a
+ * live provider (Twilio/Textbelt) never receives formatted input. A leading
+ * '+' is kept; a bare 10-digit NANP number gains '+1'; an 11-digit number
+ * starting with '1' gains '+'. Anything else passes through unformatted so
+ * international numbers stay intact. '+1-647-285-0749' → '+16472850749'.
+ */
+export function normalizePhoneE164(raw: string): string {
+  const stripped = raw.replace(/[\s\-().]/g, '');
+  if (stripped.startsWith('+')) return stripped;
+  if (/^\d{10}$/.test(stripped)) return `+1${stripped}`;
+  if (/^1\d{10}$/.test(stripped)) return `+${stripped}`;
+  return stripped;
+}
+
+/**
  * Demo-snapshot lookup by any case-id spelling (P0-3 / P2-7) — canonical
  * 'mrs-gupta' and short 'gupta' both resolve, and never silently fall
  * through to Mrs. Gupta's record for another patient.
@@ -227,6 +242,20 @@ function simulateSmsAlert(req: SmsAlertRequest): SmsAlertResult {
     sent_at: new Date().toISOString(),
     detail: 'Backend offline — alert simulated locally; nothing was sent.',
   };
+}
+
+/** Shape check for the backend's SmsAlertResult JSON. The delivery-failure
+ *  answer (HTTP 502) carries the SAME shape with status='failed', provider =
+ *  the attempted provider and detail = the carrier error — so it can be
+ *  surfaced honestly instead of being masked as a demo send. */
+function looksLikeSmsResult(v: unknown): v is SmsAlertResult {
+  if (typeof v !== 'object' || v === null) return false;
+  const r = v as Record<string, unknown>;
+  return (
+    (r.status === 'sent' || r.status === 'simulated' || r.status === 'failed') &&
+    typeof r.provider === 'string' &&
+    r.provider !== ''
+  );
 }
 
 export const api = {
@@ -559,15 +588,43 @@ export const api = {
 
   /**
    * POST /api/alerts/sms — caregiver SMS nudge with the risk-stratified POC
-   * cadence. The live backend routes through Twilio/ntfy/Textbelt; offline a
-   * clean simulated result keeps the flow demonstrable (honestly stamped
-   * `simulated` — nothing is sent).
+   * cadence. Unlike withFallback this does NOT swallow the backend's failure
+   * answer: when delivery fails the backend returns HTTP 502 with the SAME
+   * SmsAlertResult JSON shape (status='failed', provider=<attempted>,
+   * detail=<carrier error>), and that parsed result flows back with mode
+   * 'live' so the UI can honestly show FAILED with the carrier's error
+   * string. Only a network-level failure (fetch throws / abort) or a body
+   * that does not parse as a recognizable SmsAlertResult falls back to the
+   * local simulation, honestly stamped `simulated` — nothing is sent.
    */
-  sendSmsAlert(req: SmsAlertRequest): Promise<ApiResult<SmsAlertResult>> {
-    return withFallback(
-      () => tryJson('/api/alerts/sms', jsonInit(req)) as Promise<SmsAlertResult>,
-      () => simulateSmsAlert(req),
-    );
+  async sendSmsAlert(req: SmsAlertRequest): Promise<ApiResult<SmsAlertResult>> {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 15000);
+    try {
+      const res = await fetch(`${getApiBaseUrl()}/api/alerts/sms`, {
+        ...jsonInit(req),
+        signal: controller.signal,
+      });
+      let parsed: unknown = null;
+      let parseable = false;
+      try {
+        parsed = await res.json();
+        parseable = true;
+      } catch {
+        // body is not JSON (e.g. a proxy's HTML error page) — fall through
+      }
+      if (parseable && looksLikeSmsResult(parsed)) {
+        // 200 with the delivered result, or 502 with the honest 'failed'
+        // result — both carry the backend's own SmsAlertResult shape.
+        return { data: parsed, mode: 'live' };
+      }
+      return { data: simulateSmsAlert(req), mode: 'demo' };
+    } catch {
+      // Network/backend unreachable — honest local simulation, last resort.
+      return { data: simulateSmsAlert(req), mode: 'demo' };
+    } finally {
+      clearTimeout(timer);
+    }
   },
 
   /** GET /api/alerts/sms/history — recently sent SMS alerts ([] offline). */
