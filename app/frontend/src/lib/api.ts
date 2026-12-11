@@ -320,10 +320,35 @@ export const api = {
     const live = async () => {
       const raw = (await tryJson(
         '/api/rerank-drivers',
-        jsonInit({ case_id: caseId, lens, query: query ?? null, drivers }),
+        jsonInit({
+          case_id: caseId,
+          lens: lens === 'ml' ? 'shap' : lens,
+          query: query ?? null,
+          drivers: drivers.map((d) => ({
+            feature: d.feature,
+            value: parseFloat(d.value_si) || 0,
+            unit: d.unit,
+            reference: d.cohort_ref,
+            shap: d.contribution,
+            modifiable: d.modifiable,
+          })),
+        }),
         15000,
-      )) as RerankResult;
-      if (Array.isArray(raw.order) && raw.order.length > 0) return { ...raw, lens, model: raw.model || 'rerank-v5.0-pro' };
+      )) as {
+        ordered_drivers?: { feature: string; rerank_score: number; clinical_rationale: string }[];
+        model?: string;
+      };
+      if (Array.isArray(raw.ordered_drivers) && raw.ordered_drivers.length > 0) {
+        return {
+          lens,
+          model: raw.model || 'rerank-v5.0-pro',
+          order: raw.ordered_drivers.map((od) => ({
+            feature: od.feature,
+            relevance: od.rerank_score,
+            rationale: od.clinical_rationale,
+          })),
+        };
+      }
       return fallback();
     };
     return withFallback(live, fallback);
