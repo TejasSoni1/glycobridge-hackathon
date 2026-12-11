@@ -157,7 +157,7 @@ export const api = {
     return withFallback(
       () =>
         tryJson('/api/analyze-note', jsonInit({ case_id: caseId, note_text: noteText, force_refresh: forceRefresh })) as Promise<Analysis>,
-      () => fallbackAnalyses[caseId] ?? fallbackAnalyses.gupta,
+      () => fallbackAnalyses[normalizeCaseId(caseId)] ?? fallbackAnalyses.gupta,
     );
   },
 
@@ -188,7 +188,7 @@ export const api = {
   reasoningAudit(caseId: string): Promise<ApiResult<ReasoningAudit>> {
     return withFallback(
       () => tryJson('/api/reasoning-audit', jsonInit({ case_id: caseId })) as Promise<ReasoningAudit>,
-      () => fallbackAudit[caseId] ?? fallbackAudit.gupta,
+      () => fallbackAudit[normalizeCaseId(caseId)] ?? fallbackAudit.gupta,
     );
   },
 
@@ -226,9 +226,9 @@ export const api = {
 
   translateDischarge(caseId: string, language: DischargeLanguage): Promise<ApiResult<DischargeContent>> {
     const fallback = () =>
-      fallbackDischarge[caseId]?.[language] ?? fallbackDischarge[caseId]?.en ?? fallbackDischarge.gupta.en!;
+      fallbackDischarge[normalizeCaseId(caseId)]?.[language] ?? fallbackDischarge[normalizeCaseId(caseId)]?.en ?? fallbackDischarge.gupta.en!;
     const live = async () => {
-      const a = fallbackAnalyses[caseId] ?? fallbackAnalyses.gupta;
+      const a = fallbackAnalyses[normalizeCaseId(caseId)] ?? fallbackAnalyses.gupta;
       const data = (await tryJson(
         '/api/translate-discharge',
         jsonInit({ case_id: caseId, features: a, assessment_summary: a.assessment_summary, target_language: language }),
@@ -242,7 +242,7 @@ export const api = {
   askClinical(question: string, caseId: string): Promise<ApiResult<ClinicalAnswer>> {
     const fallback = () => fallbackClinicalAnswer(question, caseId);
     const live = async () => {
-      const a = fallbackAnalyses[caseId] ?? fallbackAnalyses.gupta;
+      const a = fallbackAnalyses[normalizeCaseId(caseId)] ?? fallbackAnalyses.gupta;
       return (await tryJson(
         '/api/ask-clinical',
         jsonInit({ question, case_id: caseId, features: a, assessment_summary: a.assessment_summary }),

@@ -608,7 +608,7 @@ export const fallbackDischarge: Record<string, Partial<Record<DischargeLanguage,
 
 export function fallbackClinicalAnswer(question: string, caseId: string): ClinicalAnswer {
   const q = question.toLowerCase();
-  const a = fallbackAnalyses[caseId] ?? fallbackAnalyses.gupta;
+  const a = fallbackAnalyses[caseId.toLowerCase().replace(/^(mrs|mr|ms|dr)[.-]/, '')] ?? fallbackAnalyses.gupta;
 
   if (q.includes('24') || q.includes('next day') || q.includes('risk')) {
     return {

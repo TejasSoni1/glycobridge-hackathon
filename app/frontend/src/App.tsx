@@ -15,7 +15,7 @@ import Act3OrderComposer from './acts/Act3OrderComposer';
 import Act4PatientBridge from './acts/Act4PatientBridge';
 import Act5GlassBox from './acts/Act5GlassBox';
 import DemoRail from './components/DemoRail';
-import { api, findCase } from './lib/api';
+import { api, findCase, normalizeCaseId } from './lib/api';
 import { computeCounterfactual, defaultInterventions, hasActiveLever } from './lib/counterfactual';
 import { fallbackDischarge } from './data/fallbackData';
 import { routeVoiceActionToAct, voiceActionSummary } from './lib/voice';
@@ -548,7 +548,7 @@ export default function App() {
 // Default English sheet while the first translation loads.
 function fallbackDischargeFor(caseId: string): DischargeContent {
   return (
-    fallbackDischarge[caseId]?.en ??
+    fallbackDischarge[normalizeCaseId(caseId)]?.en ??
     fallbackDischarge.gupta.en ?? {
       language: 'en',
       language_name: 'English',
