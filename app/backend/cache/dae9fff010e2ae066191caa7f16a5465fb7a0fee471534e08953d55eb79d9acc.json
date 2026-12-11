@@ -1,0 +1,1 @@
+{"key": "dae9fff010e2ae066191caa7f16a5465fb7a0fee471534e08953d55eb79d9acc", "model": "command-a-plus-05-2026", "purpose": "voice-intent-route", "created_at": "2026-12-11T03:46:03.512950+00:00", "result": {"summary": "Opening the clinical reasoning audit trace", "actions": [{"type": "open_drawer", "payload": {"tab": "thinking"}}]}}

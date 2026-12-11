@@ -20,7 +20,7 @@
 # aggregate distribution statistics only (zero encounter ids, zero rows).
 #
 # Zero-PHI: code only — no patient data, no identifiers.
-# Built 2026-12-11T05:50+00:00; source sha256 33b45ebb02c6af0cc4d250f9e3c1d4a4d23ed68d61a57f21cd6417d6c3b9f5e9; 4987 lines, 215 KB.
+# Built 2026-12-11T13:41+00:00; source sha256 8d08c003993d110555d2c3c7b2cd939237a21684910b3edfd25b4c466c2b2f2b; 4988 lines, 215 KB.
 # =============================================================================
 """Stage 1 OVERNIGHT v4 — HDN GIM 72 h hypoglycemia deep training suite.
 
@@ -1592,6 +1592,7 @@ def select_preproc_numeric_columns(
     tr = _load_preproc_numeric_wide(preproc_dir, "train")
     if tr is None or tr.empty:
         return []
+    tr = tr.reindex(X_train.index)
     va = _load_preproc_numeric_wide(preproc_dir, "valid")
     n_tr = max(int(n_by_split.get("train", len(tr))), 1)
     n_va = max(int(n_by_split.get("valid", len(va) if va is not None else 0)), 1)

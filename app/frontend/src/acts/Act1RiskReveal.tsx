@@ -1,0 +1,123 @@
+import type { Analysis, ApiMode } from '../types';
+import { ContrastPair, RiskHero, WhiskerRail } from '../components/VerdictCard';
+import HazardTrajectoryChart from '../components/HazardTrajectoryChart';
+import { actWhisper } from '../data/actCopy';
+import {
+  CHEN_PRESENTER_LINE,
+  INTAKE_SLIP_LABEL,
+  INTAKE_VOICE_LABEL,
+} from '../data/actCopy';
+
+// ---------------------------------------------------------------------------
+// Act 1 · Risk Reveal (DESIGN_SPEC_V2 §5.1) — the emotional gut-punch: an
+// unremarkable number is an emergency in context. Three dominant elements:
+// the 4.3 vs 8.1 contrast pair with the printed 4.0 line, the hero verdict +
+// whisker over its cohort anchors, and the serene sparkcurve. Live Intake
+// sits below as the second surface. Mrs. Chen's calm negative renders in ink
+// — the typography alone communicates "quiet night". Zero PHI.
+// ---------------------------------------------------------------------------
+
+export interface Act1Props {
+  analysis: Analysis;
+  apiMode: ApiMode;
+  onQuickIntake: (kind: 'note' | 'slip' | 'voice') => void;
+}
+
+export default function Act1RiskReveal({ analysis, apiMode, onQuickIntake }: Act1Props) {
+  const a = analysis;
+  const calm = a.probability_72h < a.action_threshold; // Mrs. Chen comparator
+  const medianRatio = a.gim_median > 0 ? Math.round(a.probability_72h / a.gim_median) : 0;
+  const hba1c = a.vitals_strip.find((v) => v.label.toLowerCase().includes('hba1c'))?.value;
+  // Title is data-driven (§5.1): Gupta's editorial line for a real relative
+  // drop, a high-admission line when the danger is the medication stack, and
+  // the calm negative for below-threshold cases.
+  const title = calm
+    ? CHEN_PRESENTER_LINE
+    : a.shr.ratio <= 0.75
+      ? `${a.shr.admission_glucose} mmol/L looks normal — until you see her baseline.`
+      : `The sugar reads ${a.shr.admission_glucose} — the danger is the dose underneath.`;
+
+  // One mono sentence of vitals — the strip that left the header (§4.4).
+  const vitalsSentence = [
+    ...a.vitals_strip.map((v) => `${v.label} ${v.value}${v.unit ? ` ${v.unit}` : ''}${v.note ? ` (${v.note})` : ''}`),
+    ...(a.meds.glargine_baseline_units > 0 ? [`glargine ${a.meds.glargine_baseline_units} U nightly`] : []),
+  ].join(' · ');
+
+  return (
+    <article aria-label="Act 1 — Risk Reveal" className="glyco-act-in mx-auto w-full max-w-[1200px]">
+      {/* Kicker · whisper */}
+      <div className="flex items-baseline justify-between gap-4">
+        <span className="kicker">01 · RISK REVEAL</span>
+        <span className="whisper">{actWhisper(0, apiMode)}</span>
+      </div>
+      <h1 className="mt-3 font-display text-[28px] font-medium leading-tight text-ink">
+        {title}
+      </h1>
+
+      {/* 7 : 5 asymmetric composition (§5.1) */}
+      <div className="mt-8 grid grid-cols-1 gap-x-10 gap-y-6 lg:grid-cols-12">
+        {/* Left 7 — contrast pair, sparkcurve, vitals sentence */}
+        <div className="lg:col-span-7">
+          <ContrastPair shr={a.shr} hba1c={hba1c} />
+          <div className="mt-6 border-t border-hairline pt-5">
+            <div className="text-[11px] font-medium uppercase tracking-wider text-ink-60">72h hazard</div>
+            <HazardTrajectoryChart analysis={a} cf={null} density="spark" />
+          </div>
+          <p className="mt-4 border-t border-hairline pt-3 font-mono text-[12px] leading-relaxed text-ink-60">{vitalsSentence}</p>
+        </div>
+
+        {/* Right 5 — verdict + whisker + cohort anchors */}
+        <div className="lg:col-span-5">
+          <RiskHero
+            value={a.probability_72h}
+            caption="72-hr hypoglycemia probability"
+            tone={calm ? 'ink' : 'danger'}
+            size={72}
+          />
+          <div className="mt-6">
+            <WhiskerRail analysis={a} cf={null} />
+            <p className="mt-2 text-[11px] text-ink-60">Interval shown is the 90% conformal prediction interval.</p>
+          </div>
+          <div className="mt-5 space-y-1 border-t border-hairline pt-4 font-mono text-[12px] leading-relaxed text-ink-60">
+            <p>
+              <span className="font-medium text-ink">{medianRatio}×</span> the GIM median
+            </p>
+            <p>
+              <span className="font-medium text-ink">{a.cohort_percentile}th</span> percentile of 5,192 Canadian GIM stays
+            </p>
+            {!calm && <p>Peak window {a.peak_risk_window} — tonight, while the ward sleeps.</p>}
+            {calm && <p>{CHEN_PRESENTER_LINE}</p>}
+          </div>
+        </div>
+      </div>
+
+      {/* Live Intake — the second surface (§5.1), unobtrusive on cue. */}
+      <div className="mt-10 flex flex-wrap items-center gap-3 border-t border-hairline pt-5">
+        <button
+          type="button"
+          onClick={() => onQuickIntake('slip')}
+          className="inline-flex items-center gap-2 rounded-control border border-hairline bg-surface px-4 py-2.5 text-[13px] font-medium text-ink transition-colors duration-150 hover:border-teal-border hover:text-teal"
+        >
+          <svg viewBox="0 0 16 16" className="h-3.5 w-3.5" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" aria-hidden>
+            <path d="M8 11V3" />
+            <path d="m5 6 3-3 3 3" />
+            <path d="M2.5 11.5v2h11v-2" />
+          </svg>
+          {INTAKE_SLIP_LABEL}
+        </button>
+        <button
+          type="button"
+          onClick={() => onQuickIntake('voice')}
+          className="inline-flex items-center gap-2 rounded-control border border-hairline bg-surface px-4 py-2.5 text-[13px] font-medium text-ink transition-colors duration-150 hover:border-teal-border hover:text-teal"
+        >
+          <svg viewBox="0 0 16 16" className="h-3.5 w-3.5" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" aria-hidden>
+            <rect x="5" y="2.5" width="6" height="8" rx="3" />
+            <path d="M3 8a5 5 0 0 0 10 0" />
+            <path d="M8 13v1.5" />
+          </svg>
+          {INTAKE_VOICE_LABEL}
+        </button>
+      </div>
+    </article>
+  );
+}

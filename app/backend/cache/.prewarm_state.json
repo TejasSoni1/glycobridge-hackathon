@@ -1,0 +1,153 @@
+{
+ "calls": {
+  "analyze-note[mr-patel]": [
+   "142d8bb87fe916e110b20211a40e01666b0afaba5433ed1e35b8bb168758e598",
+   "6d3100aed59ce11480b8ab1950c9a43d1d6b24d88e64166754b9445326cdb5d5",
+   "707e9b088b1b14b504f1cce0fe40556b418c267500df277e0b8a59032a2f326b",
+   "7eb291c795459bd458ba130593d0e0432ddf2a988ed1a86fe0123f083f6b54af"
+  ],
+  "analyze-note[mrs-gupta]": [
+   "48917bc3caa03af8d9426755c3c79aceb1cea62608fa05f0e63067dd7cf2b0b0",
+   "65cc57a13eee94f1c96ff5445d407cc487e287352f1deddf07407d0aa2ae9e0d",
+   "74bb6e878715c821bf4c22f20198faeb77b0f4fb5ec23fde4957844a97e877ab",
+   "c513e9064c734b8f5622b95f0f0f92e4824fd6c4de2f3f908ff3274b47f43af6"
+  ],
+  "ask-clinical[mr-patel:q1]": [
+   "22259d3386b86689408167a6d9519da21d7744ec8cdb9f06db9f90c281778bb2",
+   "5ed61427709a618ce5a6c79ea1309249b719eb1210a95f58b9f065cc56c26911",
+   "fca06de3df74bff5e4aff06e032740d1d36f61ac94f52a5a979902236b9b8425"
+  ],
+  "ask-clinical[mr-patel:q2]": [
+   "439c20528c264e486821eac35a1725ae0ac3c0026ba5335166f2004ea321a141",
+   "4d8d06ea8e7eacdbd4fc8c8b3d8041fd40b57db18b21e9ef798e9a64eb21c1b3",
+   "f9d6c13d030575dd86fc323d514a4b6c4d5ac5e7babe130dc069af3e8c81ec5c"
+  ],
+  "ask-clinical[mr-patel:q3]": [
+   "46448baa1d66d28ba579f25c88e74da342358fb3838b169924f23722dc2f0907",
+   "7800d407f7510a27fa4be05d722ed30048883ce6c124369bc3a44c1c816edb21",
+   "8985b3c439090bec8172a7637826d6255b6ba4cc8e09e5ddecebcbccb6e46cc7"
+  ],
+  "ask-clinical[mrs-gupta:q1]": [
+   "22259d3386b86689408167a6d9519da21d7744ec8cdb9f06db9f90c281778bb2",
+   "5ed61427709a618ce5a6c79ea1309249b719eb1210a95f58b9f065cc56c26911",
+   "92537ac29a85cfd934610adc398ebfefe826194b6938c82d615600d3fd9cdcd9"
+  ],
+  "ask-clinical[mrs-gupta:q2]": [
+   "4d8d06ea8e7eacdbd4fc8c8b3d8041fd40b57db18b21e9ef798e9a64eb21c1b3",
+   "5d135a3d0dc9b022f72f67d4aedb22c6a38c7cc7501dd91ad9148bb6c60f813e",
+   "f9d6c13d030575dd86fc323d514a4b6c4d5ac5e7babe130dc069af3e8c81ec5c"
+  ],
+  "ask-clinical[mrs-gupta:q3]": [
+   "5e2ea273742ed3516879f9a2c543aaba1ade8222466021b4c3886a039af5d976",
+   "7800d407f7510a27fa4be05d722ed30048883ce6c124369bc3a44c1c816edb21",
+   "8985b3c439090bec8172a7637826d6255b6ba4cc8e09e5ddecebcbccb6e46cc7"
+  ],
+  "counterfactual[mr-patel:glargine-8u]": [
+   "142d8bb87fe916e110b20211a40e01666b0afaba5433ed1e35b8bb168758e598",
+   "6d3100aed59ce11480b8ab1950c9a43d1d6b24d88e64166754b9445326cdb5d5",
+   "707e9b088b1b14b504f1cce0fe40556b418c267500df277e0b8a59032a2f326b"
+  ],
+  "counterfactual[mr-patel:hold-empagliflozin]": [
+   "142d8bb87fe916e110b20211a40e01666b0afaba5433ed1e35b8bb168758e598",
+   "6d3100aed59ce11480b8ab1950c9a43d1d6b24d88e64166754b9445326cdb5d5",
+   "707e9b088b1b14b504f1cce0fe40556b418c267500df277e0b8a59032a2f326b"
+  ],
+  "counterfactual[mr-patel:hold-metformin]": [
+   "142d8bb87fe916e110b20211a40e01666b0afaba5433ed1e35b8bb168758e598",
+   "6d3100aed59ce11480b8ab1950c9a43d1d6b24d88e64166754b9445326cdb5d5",
+   "707e9b088b1b14b504f1cce0fe40556b418c267500df277e0b8a59032a2f326b"
+  ],
+  "counterfactual[mr-patel:q4h-poct]": [
+   "142d8bb87fe916e110b20211a40e01666b0afaba5433ed1e35b8bb168758e598",
+   "6d3100aed59ce11480b8ab1950c9a43d1d6b24d88e64166754b9445326cdb5d5",
+   "707e9b088b1b14b504f1cce0fe40556b418c267500df277e0b8a59032a2f326b"
+  ],
+  "counterfactual[mrs-gupta:glargine-8u]": [
+   "48917bc3caa03af8d9426755c3c79aceb1cea62608fa05f0e63067dd7cf2b0b0",
+   "65cc57a13eee94f1c96ff5445d407cc487e287352f1deddf07407d0aa2ae9e0d",
+   "c513e9064c734b8f5622b95f0f0f92e4824fd6c4de2f3f908ff3274b47f43af6"
+  ],
+  "counterfactual[mrs-gupta:hold-empagliflozin]": [
+   "48917bc3caa03af8d9426755c3c79aceb1cea62608fa05f0e63067dd7cf2b0b0",
+   "65cc57a13eee94f1c96ff5445d407cc487e287352f1deddf07407d0aa2ae9e0d",
+   "c513e9064c734b8f5622b95f0f0f92e4824fd6c4de2f3f908ff3274b47f43af6"
+  ],
+  "counterfactual[mrs-gupta:hold-metformin]": [
+   "48917bc3caa03af8d9426755c3c79aceb1cea62608fa05f0e63067dd7cf2b0b0",
+   "65cc57a13eee94f1c96ff5445d407cc487e287352f1deddf07407d0aa2ae9e0d",
+   "c513e9064c734b8f5622b95f0f0f92e4824fd6c4de2f3f908ff3274b47f43af6"
+  ],
+  "counterfactual[mrs-gupta:q4h-poct]": [
+   "48917bc3caa03af8d9426755c3c79aceb1cea62608fa05f0e63067dd7cf2b0b0",
+   "65cc57a13eee94f1c96ff5445d407cc487e287352f1deddf07407d0aa2ae9e0d",
+   "c513e9064c734b8f5622b95f0f0f92e4824fd6c4de2f3f908ff3274b47f43af6"
+  ],
+  "parse-sample-slip": [
+   "25e75330dc58ce968aac2c58482a1489e2398dd2c1d0159c324f01e69a193a75"
+  ],
+  "reasoning-audit[mr-patel]": [
+   "142d8bb87fe916e110b20211a40e01666b0afaba5433ed1e35b8bb168758e598",
+   "6925c97bbbb7945afb03d718faf1a98c96c4bc27d332c61f49e56c587e3c80fc",
+   "6d3100aed59ce11480b8ab1950c9a43d1d6b24d88e64166754b9445326cdb5d5",
+   "9d803d840e22f2b8cccc7963f366d7ad26537ce876451df0d22800240879141b"
+  ],
+  "reasoning-audit[mrs-gupta]": [
+   "48917bc3caa03af8d9426755c3c79aceb1cea62608fa05f0e63067dd7cf2b0b0",
+   "65cc57a13eee94f1c96ff5445d407cc487e287352f1deddf07407d0aa2ae9e0d",
+   "9489e6330fc98b9ca421b6fd955b556d3318f5c693d38136d9f0998148979647",
+   "bf2e13b556ee713cd64b81bc91b30f178849a1f3e046715d35bc779283ffab22"
+  ],
+  "rerank-drivers[mr-patel:modifiable]": [
+   "8a57ec1dacc1e672856eccbf0970ab63f07797777553ee0eae3547ab8db25fd1"
+  ],
+  "rerank-drivers[mr-patel:overnight]": [
+   "766d692f1a92885d7b7256a63c10479996ae3873c22d1612887e2e9ab79aeed3"
+  ],
+  "rerank-drivers[mr-patel:renal]": [
+   "0d957aac4334d7e3d497b69cbc5982873b9e71aa541a2b108d733e25ad3f16d3"
+  ],
+  "rerank-drivers[mr-patel:shap]": [
+   "40ad6c5d56f31364b2273279b569b19d9caa7dd60291fca8cc6401f1eca67f19"
+  ],
+  "rerank-drivers[mrs-gupta:modifiable]": [
+   "95ec4fee9877163152eca8b557c18144b0473046b4bbe58d6fc17b0ac5bb9386"
+  ],
+  "rerank-drivers[mrs-gupta:overnight]": [
+   "e5e0e17c1ab37fc6acbe85b5a12d0aa8d7f93f5d5aef94022cd6169c86f0f8d3"
+  ],
+  "rerank-drivers[mrs-gupta:renal]": [
+   "8014ae52f66fc6b76246b0d8d0d0b9d2296e9b79ba66d53658900dcbb2fce7b0"
+  ],
+  "rerank-drivers[mrs-gupta:shap]": [
+   "b23733fcf8ac6943f65b705f9d199c2cad9454cb1f704795eb01e652be443019"
+  ],
+  "transcribe-sample[en]": [
+   "e927f36657a82ff48d8c1d69c8302b354b836285df88038b19736fa226189b99"
+  ],
+  "translate-discharge[mr-patel:fr]": [
+   "0179339f43a3e3249f05c01463b3a77d000be9f6999e71d7c4af510726755d7f"
+  ],
+  "translate-discharge[mr-patel:gu]": [
+   "38cc1a800ed74bc264a46b96366181ef0246111577ab5109d92ef3d8abaf203d"
+  ],
+  "translate-discharge[mr-patel:hi]": [
+   "acf40b191c0e7b1810577dd154d77c5ac52e8c3770b3d725a9cedd3e56f658dc"
+  ],
+  "translate-discharge[mr-patel:pa]": [
+   "579e9c8cef30f66753451f4101bb1182bb5235b972b6b2467b02964842affe00"
+  ],
+  "translate-discharge[mrs-gupta:fr]": [
+   "9ae29880f0ae51bfd39a9de7fc133eb2f52e52906cb37c03371bfe46f13751e8"
+  ],
+  "translate-discharge[mrs-gupta:gu]": [
+   "8cfa6759907685397983aeca621d9efc5e0d5b08e1574a2aa3983f06f31c0dda"
+  ],
+  "translate-discharge[mrs-gupta:hi]": [
+   "ebf521c10a73b323ade705be3a1c887d90dfdd095e23d9432d7ca89ffa11f0d2"
+  ],
+  "translate-discharge[mrs-gupta:pa]": [
+   "39f74c3b6020eba51ea0a7d7767ae902a2c136e74f0b31bffae4f79017783190"
+  ]
+ },
+ "signature": "9f68da920695eb7049886119eb9ad99446f058faf58c3e5197bf0e44bab7b298"
+}

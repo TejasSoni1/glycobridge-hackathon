@@ -1569,6 +1569,7 @@ def select_preproc_numeric_columns(
     tr = _load_preproc_numeric_wide(preproc_dir, "train")
     if tr is None or tr.empty:
         return []
+    tr = tr.reindex(X_train.index)
     va = _load_preproc_numeric_wide(preproc_dir, "valid")
     n_tr = max(int(n_by_split.get("train", len(tr))), 1)
     n_va = max(int(n_by_split.get("valid", len(va) if va is not None else 0)), 1)

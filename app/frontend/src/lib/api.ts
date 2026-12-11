@@ -1,0 +1,389 @@
+// ---------------------------------------------------------------------------
+// GlycoBridge API client. Every call tries the live FastAPI backend
+// (VITE_API_URL, default http://localhost:8000) and silently falls back to the
+// cached demo snapshot, returning the mode so the header pill can show
+// "Live Cohere API" vs "Demo Snapshot".
+// ---------------------------------------------------------------------------
+
+import {
+  fallbackAnalyses,
+  fallbackAudit,
+  fallbackCases,
+  fallbackClinicalAnswer,
+  fallbackCounterfactualRationale,
+  fallbackDischarge,
+  fallbackHealth,
+  fallbackSlip,
+  fallbackTranscripts,
+} from '../data/fallbackData';
+import type {
+  Analysis,
+  ApiMode,
+  CaseSummary,
+  ClinicalAnswer,
+  Citation,
+  CounterfactualResult,
+  DischargeContent,
+  DischargeLanguage,
+  HealthInfo,
+  Interventions,
+  ParsedSlip,
+  ReasoningAudit,
+  RerankLens,
+  RerankResult,
+  ShapDriver,
+  Transcript,
+  VoiceAction,
+  VoiceCommandResult,
+} from '../types';
+import { localRerankDrivers, localVoiceResult } from './voice';
+
+const API_URL_STORAGE_KEY = 'glycobridge.api-url';
+const LOCAL_API_URL = 'http://localhost:8000';
+
+/** Trim trailing slashes so `${base}${path}` never yields `//api/...`. */
+function trimTrailingSlashes(url: string): string {
+  return url.replace(/\/+$/, '');
+}
+
+/**
+ * Compiled default base URL.
+ *
+ * 1. VITE_API_URL wins when the build sets one.
+ * 2. In a browser that is neither Vite dev (:5173) nor Firebase Hosting, the
+ *    UI and the FastAPI backend share one origin (e.g. a single
+ *    `cloudflared tunnel --url http://127.0.0.1:8000`, which serves
+ *    app/frontend/dist from FastAPI). Return '' so fetch('/api/…') is
+ *    same-origin — no CORS preflight, no mixed content.
+ * 3. Otherwise (Vite dev, Firebase Hosting, SSR/tests) talk to localhost:8000.
+ */
+const DEFAULT_API_URL = ((): string => {
+  const envUrl = (import.meta.env.VITE_API_URL as string | undefined)?.trim();
+  if (envUrl) return trimTrailingSlashes(envUrl);
+  if (typeof window !== 'undefined') {
+    const { hostname, port } = window.location;
+    const onViteDev = port === '5173';
+    const onFirebaseHosting =
+      hostname.endsWith('.web.app') || hostname.endsWith('.firebaseapp.com');
+    if (!onViteDev && !onFirebaseHosting) return '';
+  }
+  return LOCAL_API_URL;
+})();
+
+/**
+ * Base URL of the FastAPI backend. A localStorage override (set through the
+ * Live/Demo status pill) wins, so judges can point the Firebase-hosted app at
+ * a live backend tunnel without a rebuild; otherwise the compiled default
+ * above applies (same-origin when FastAPI serves the built SPA).
+ */
+export function getApiBaseUrl(): string {
+  try {
+    const override = localStorage.getItem(API_URL_STORAGE_KEY)?.trim();
+    if (override) return trimTrailingSlashes(override);
+  } catch {
+    // storage unavailable — fall through to the compiled default
+  }
+  return DEFAULT_API_URL;
+}
+
+export function setApiBaseUrl(url: string | null): void {
+  try {
+    if (url && url.trim()) localStorage.setItem(API_URL_STORAGE_KEY, url.trim());
+    else localStorage.removeItem(API_URL_STORAGE_KEY);
+  } catch {
+    // storage unavailable — fall back to the compiled default silently
+  }
+}
+
+/**
+ * Case-id normalizer — the live backend serves 'mrs-gupta'/'mr-patel'/
+ * 'mrs-chen' while local state may hold 'gupta'/'patel'/'chen' (or vice
+ * versa). Honorific prefixes never block an active-case match.
+ */
+export function normalizeCaseId(id: string): string {
+  return id.toLowerCase().replace(/^(mrs|mr|ms|dr)[.-]/, '');
+}
+
+/** Find the served case summary matching an id in either naming scheme. */
+export function findCase(cases: CaseSummary[], id: string): CaseSummary | undefined {
+  const norm = normalizeCaseId(id);
+  return cases.find((c) => normalizeCaseId(c.case_id) === norm);
+}
+
+export interface ApiResult<T> {
+  data: T;
+  mode: ApiMode;
+}
+
+async function tryJson(path: string, init?: RequestInit, timeoutMs = 15000): Promise<unknown> {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    const res = await fetch(`${getApiBaseUrl()}${path}`, { ...init, signal: controller.signal });
+    if (!res.ok) throw new Error(`HTTP ${res.status}`);
+    return await res.json();
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+async function withFallback<T>(live: () => Promise<T>, fallback: () => T): Promise<ApiResult<T>> {
+  try {
+    return { data: await live(), mode: 'live' };
+  } catch {
+    return { data: fallback(), mode: 'demo' };
+  }
+}
+
+const jsonInit = (body: unknown): RequestInit => ({
+  method: 'POST',
+  headers: { 'Content-Type': 'application/json' },
+  body: JSON.stringify(body ?? {}),
+});
+
+export const api = {
+  health(): Promise<ApiResult<HealthInfo>> {
+    return withFallback(() => tryJson('/api/health') as Promise<HealthInfo>, () => fallbackHealth);
+  },
+
+  cases(): Promise<ApiResult<CaseSummary[]>> {
+    return withFallback(
+      async () => ((await tryJson('/api/cases')) as { cases: CaseSummary[] }).cases,
+      () => fallbackCases,
+    );
+  },
+
+  analyzeNote(caseId: string, noteText?: string, forceRefresh = false): Promise<ApiResult<Analysis>> {
+    return withFallback(
+      () =>
+        tryJson('/api/analyze-note', jsonInit({ case_id: caseId, note_text: noteText, force_refresh: forceRefresh })) as Promise<Analysis>,
+      () => fallbackAnalyses[caseId] ?? fallbackAnalyses.gupta,
+    );
+  },
+
+  async counterfactual(
+    analysis: Analysis,
+    interventions: Interventions,
+    cf: CounterfactualResult,
+  ): Promise<ApiResult<{ probability: number; delta_pts: number; rationale: string; citations: Citation[] }>> {
+    const fallback = () => {
+      const r = fallbackCounterfactualRationale(analysis.probability_72h * 100, cf.probability * 100, analysis.case_id);
+      return { probability: cf.probability, delta_pts: cf.delta_pts, rationale: r.rationale, citations: r.citations };
+    };
+    try {
+      const data = (await tryJson(
+        '/api/counterfactual',
+        jsonInit({ base_features: analysis, interventions, synthesize_rationale: true }),
+        25000,
+      )) as { probability: number; delta_pts: number; rationale?: string; citations?: Citation[] };
+      if (typeof data.rationale === 'string' && Array.isArray(data.citations)) {
+        return { data: { probability: data.probability, delta_pts: data.delta_pts, rationale: data.rationale, citations: data.citations }, mode: 'live' };
+      }
+      return { data: fallback(), mode: 'live' };
+    } catch {
+      return { data: fallback(), mode: 'demo' };
+    }
+  },
+
+  reasoningAudit(caseId: string): Promise<ApiResult<ReasoningAudit>> {
+    return withFallback(
+      () => tryJson('/api/reasoning-audit', jsonInit({ case_id: caseId })) as Promise<ReasoningAudit>,
+      () => fallbackAudit[caseId] ?? fallbackAudit.gupta,
+    );
+  },
+
+  parseSampleSlip(): Promise<ApiResult<ParsedSlip>> {
+    return withFallback(() => tryJson('/api/parse-sample-slip', jsonInit({})) as Promise<ParsedSlip>, () => fallbackSlip);
+  },
+
+  parseDocument(file: File): Promise<ApiResult<ParsedSlip>> {
+    const fallback = () => fallbackSlip;
+    const live = async () => {
+      const form = new FormData();
+      form.append('file', file);
+      return (await tryJson('/api/parse-document', { method: 'POST', body: form }, 30000)) as ParsedSlip;
+    };
+    return withFallback(live, fallback);
+  },
+
+  transcribeSample(language: string): Promise<ApiResult<Transcript>> {
+    return withFallback(
+      () => tryJson('/api/transcribe-sample', jsonInit({ language })) as Promise<Transcript>,
+      () => fallbackTranscripts[language] ?? fallbackTranscripts.en,
+    );
+  },
+
+  transcribeAudio(file: Blob, language: string): Promise<ApiResult<Transcript>> {
+    const live = async () => {
+      const form = new FormData();
+      const ext = file.type.includes('webm') ? 'webm' : 'wav';
+      form.append('file', file, `round.${ext}`);
+      form.append('language', language);
+      return (await tryJson('/api/transcribe-audio', { method: 'POST', body: form }, 30000)) as Transcript;
+    };
+    return withFallback(live, () => fallbackTranscripts[language] ?? fallbackTranscripts.en);
+  },
+
+  translateDischarge(caseId: string, language: DischargeLanguage): Promise<ApiResult<DischargeContent>> {
+    const fallback = () =>
+      fallbackDischarge[caseId]?.[language] ?? fallbackDischarge[caseId]?.en ?? fallbackDischarge.gupta.en!;
+    const live = async () => {
+      const a = fallbackAnalyses[caseId] ?? fallbackAnalyses.gupta;
+      const data = (await tryJson(
+        '/api/translate-discharge',
+        jsonInit({ case_id: caseId, features: a, assessment_summary: a.assessment_summary, target_language: language }),
+        20000,
+      )) as DischargeContent;
+      return data;
+    };
+    return withFallback(live, fallback);
+  },
+
+  askClinical(question: string, caseId: string): Promise<ApiResult<ClinicalAnswer>> {
+    const fallback = () => fallbackClinicalAnswer(question, caseId);
+    const live = async () => {
+      const a = fallbackAnalyses[caseId] ?? fallbackAnalyses.gupta;
+      return (await tryJson(
+        '/api/ask-clinical',
+        jsonInit({ question, case_id: caseId, features: a, assessment_summary: a.assessment_summary }),
+        25000,
+      )) as ClinicalAnswer;
+    };
+    return withFallback(live, fallback);
+  },
+
+  /**
+   * POST /api/voice-command — cohere-transcribe-03-2026 → command-a-plus-05-2026
+   * intent routing. `presetId` names the 1-click bedside preset chip so the
+   * live backend can route its exact demo command. When the backend is
+   * offline (or does not serve the route yet) the local parser in lib/voice.ts
+   * resolves the same action set, so hands-free control always works in Demo
+   * Snapshot mode.
+   */
+  voiceCommand(transcript: string, caseId: string, presetId?: string): Promise<ApiResult<VoiceCommandResult>> {
+    const fallback = (): VoiceCommandResult => ({ ...localVoiceResult(transcript), mode: 'demo' });
+    const live = async (): Promise<VoiceCommandResult> => {
+      const body: Record<string, unknown> = { transcript, case_id: caseId };
+      if (presetId) body.preset_id = presetId;
+      const raw = (await tryJson(
+        '/api/voice-command',
+        jsonInit(body),
+        20000,
+      )) as VoiceCommandResult & { actions?: unknown; models_used?: unknown };
+      // Defensive normalize: translate the backend's {type, payload} plan
+      // (and any flat legacy shape) into our exact VoiceAction union.
+      const actions = normalizeVoiceActions(raw.actions);
+      const routedLocally = actions.length === 0;
+      const models =
+        Array.isArray(raw.models) && raw.models.length > 0
+          ? raw.models
+          : Array.isArray(raw.models_used) && raw.models_used.length > 0
+            ? (raw.models_used as string[])
+            : ['command-a-plus-05-2026'];
+      return {
+        transcript: typeof raw.transcript === 'string' && raw.transcript ? raw.transcript : transcript,
+        actions: routedLocally ? fallback().actions : actions,
+        models,
+        mode: routedLocally ? 'demo' : 'live',
+      };
+    };
+    return withFallback(live, fallback);
+  },
+
+  /**
+   * POST /api/rerank-drivers — rerank-v5.0-pro dynamic driver ordering for a
+   * clinical lens. Instant local semantic fallback keeps Demo Snapshot fully
+   * interactive.
+   */
+  rerankDrivers(
+    caseId: string,
+    lens: RerankLens,
+    drivers: ShapDriver[],
+    query?: string,
+  ): Promise<ApiResult<RerankResult>> {
+    const fallback = () => localRerankDrivers(drivers, lens, query);
+    const live = async () => {
+      const raw = (await tryJson(
+        '/api/rerank-drivers',
+        jsonInit({ case_id: caseId, lens, query: query ?? null, drivers }),
+        15000,
+      )) as RerankResult;
+      if (Array.isArray(raw.order) && raw.order.length > 0) return { ...raw, lens, model: raw.model || 'rerank-v5.0-pro' };
+      return fallback();
+    };
+    return withFallback(live, fallback);
+  },
+};
+
+const BOOL_LEVERS = ['hold_metformin', 'hold_empagliflozin', 'hold_sulfonylurea', 'q4h_poct_monitoring'] as const;
+const DISCHARGE_LANGS = ['en', 'hi', 'pa', 'gu', 'fr'] as const;
+
+/**
+ * Keep only actions that match the VoiceAction union contract. The live
+ * backend plan arrives as {type, payload} entries ('set_interventions',
+ * 'set_driver_lens', 'switch_view', 'ask_clinical', …) — each is translated
+ * into the frontend union so a live route applies real Cohere-routed
+ * actions; flat legacy shapes still pass straight through.
+ */
+function normalizeVoiceActions(actions: unknown): VoiceAction[] {
+  if (!Array.isArray(actions)) return [];
+  const out: VoiceAction[] = [];
+  for (const a of actions) {
+    if (typeof a !== 'object' || a === null) continue;
+    const act = a as Record<string, unknown>;
+    switch (act.type) {
+      // Flat legacy shapes — direct union matches.
+      case 'toggle_lever':
+      case 'set_glargine':
+      case 'rerank_drivers':
+      case 'show_discharge':
+        out.push(act as unknown as VoiceAction);
+        break;
+      // Flat legacy {type, question} and backend plan {type, payload:{question}}.
+      case 'ask_clinical': {
+        const p = (act.payload ?? {}) as Record<string, unknown>;
+        const question =
+          typeof p.question === 'string' && p.question.trim()
+            ? p.question
+            : typeof act.question === 'string' && act.question.trim()
+              ? act.question
+              : null;
+        if (question) out.push({ type: 'ask_clinical', question });
+        break;
+      }
+      // Live backend {type, payload} plan shapes.
+      case 'set_interventions': {
+        const p = (act.payload ?? {}) as Record<string, unknown>;
+        for (const lever of BOOL_LEVERS) {
+          if (typeof p[lever] === 'boolean') out.push({ type: 'toggle_lever', lever, value: p[lever] as boolean });
+        }
+        if (typeof p.glargine_units === 'number') out.push({ type: 'set_glargine', units: p.glargine_units });
+        break;
+      }
+      case 'set_driver_lens': {
+        const p = (act.payload ?? {}) as Record<string, unknown>;
+        const lens = p.lens;
+        if (lens === 'modifiable' || lens === 'renal' || lens === 'overnight' || lens === 'custom') {
+          out.push({ type: 'rerank_drivers', lens, query: typeof p.query === 'string' ? p.query : undefined });
+        }
+        // 'shap' maps to the default 'ml' lens — nothing to switch.
+        break;
+      }
+      case 'switch_view': {
+        const p = (act.payload ?? {}) as Record<string, unknown>;
+        if (p.view === 'discharge') {
+          const language = DISCHARGE_LANGS.includes(p.language as (typeof DISCHARGE_LANGS)[number])
+            ? (p.language as (typeof DISCHARGE_LANGS)[number])
+            : 'en';
+          out.push({ type: 'show_discharge', language });
+        }
+        break;
+      }
+      default:
+        break;
+    }
+  }
+  return out;
+}
+
+

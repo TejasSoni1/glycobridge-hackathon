@@ -9,7 +9,7 @@ tags:
 updated: 2026-12-10
 status: active-stage1
 ---
-
+ 
 # Track 1 (Diabetes Inpatient Hypoglycemia) — Team Handoff & Agent Context Pack
 
 > [!info] How to Use This File (Teammates + AI Coding Agents)
