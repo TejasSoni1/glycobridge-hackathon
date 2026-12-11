@@ -832,3 +832,10 @@ class TestCohereChatCitations:
             assert citation.source in doc_sources
 
         assert any(citation.text.strip() for citation in result.citations)
+
+
+def test_sniff_audio_type_recognises_browser_webm():
+    from app.backend.cohere_service import CohereService
+
+    assert CohereService._sniff_audio_type(b"\x1a\x45\xdf\xa3" + b"\x00" * 16) == ("audio/webm", "webm")
+    assert CohereService._sniff_audio_type(b"RIFF\x00\x00\x00\x00WAVE") == ("audio/wav", "wav")

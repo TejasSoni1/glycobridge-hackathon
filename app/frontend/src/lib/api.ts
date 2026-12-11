@@ -117,6 +117,46 @@ function pctFine(v: number): string {
   return `${s.endsWith('.0') ? s.slice(0, -2) : s}%`;
 }
 
+/**
+ * Browser recordings arrive as WebM/Opus, which cohere-transcribe rejects
+ * (flac/mp3/ogg/wav only). Decode and re-encode as 16 kHz mono 16-bit WAV;
+ * on any decode failure the original blob is sent and the backend tries.
+ */
+async function toWav(blob: Blob): Promise<Blob> {
+  if (blob.type.includes('wav') || typeof OfflineAudioContext === 'undefined') return blob;
+  try {
+    const decodeCtx = new OfflineAudioContext(1, 1, 16000);
+    const decoded = await decodeCtx.decodeAudioData(await blob.arrayBuffer());
+    const rate = 16000;
+    const ctx = new OfflineAudioContext(1, Math.max(1, Math.ceil(decoded.duration * rate)), rate);
+    const src = ctx.createBufferSource();
+    src.buffer = decoded;
+    src.connect(ctx.destination);
+    src.start();
+    const pcm = (await ctx.startRendering()).getChannelData(0);
+
+    const view = new DataView(new ArrayBuffer(44 + pcm.length * 2));
+    const ascii = (offset: number, s: string) => [...s].forEach((c, i) => view.setUint8(offset + i, c.charCodeAt(0)));
+    ascii(0, 'RIFF');
+    view.setUint32(4, 36 + pcm.length * 2, true);
+    ascii(8, 'WAVE');
+    ascii(12, 'fmt ');
+    view.setUint32(16, 16, true);
+    view.setUint16(20, 1, true);
+    view.setUint16(22, 1, true);
+    view.setUint32(24, rate, true);
+    view.setUint32(28, rate * 2, true);
+    view.setUint16(32, 2, true);
+    view.setUint16(34, 16, true);
+    ascii(36, 'data');
+    view.setUint32(40, pcm.length * 2, true);
+    pcm.forEach((x, i) => view.setInt16(44 + i * 2, Math.max(-1, Math.min(1, x)) * 0x7fff, true));
+    return new Blob([view.buffer], { type: 'audio/wav' });
+  } catch {
+    return blob;
+  }
+}
+
 export interface ApiResult<T> {
   data: T;
   mode: ApiMode;
@@ -232,8 +272,8 @@ export const api = {
   transcribeAudio(file: Blob, language: string): Promise<ApiResult<Transcript>> {
     const live = async () => {
       const form = new FormData();
-      const ext = file.type.includes('webm') ? 'webm' : 'wav';
-      form.append('file', file, `round.${ext}`);
+      const upload = await toWav(file);
+      form.append('file', upload, upload.type.includes('wav') ? 'round.wav' : 'round.webm');
       form.append('language', language);
       return (await tryJson('/api/transcribe-audio', { method: 'POST', body: form }, 30000)) as Transcript;
     };
