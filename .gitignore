@@ -14,7 +14,11 @@ __pycache__/
 
 # Local vector DB & caches
 .chroma_db/
+.firebase/
 *.sqlite3
+
+# Legacy Day-1 prototype
+demo/
 
 # OS / Editor
 .DS_Store
